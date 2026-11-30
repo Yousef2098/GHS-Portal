@@ -178,3 +178,74 @@ export function computeDurationFromDisplays(timeIn: string, timeOut: string): nu
   }
   return Math.min(BLUEPRINT_LIMITS.DURATION_MAX, Math.max(0, diff));
 }
+
+export function format24hToPcDisplay(hhmm: string): string {
+  const trimmed = hhmm.trim();
+  if (!BLUEPRINT_LIMITS.SHIFT_START_PATTERN.test(trimmed)) return '';
+  const [hStr, mStr] = trimmed.split(':');
+  const hours24 = Number(hStr);
+  const period = hours24 >= 12 ? 'PM' : 'AM';
+  const hours12 = hours24 % 12 || 12;
+  return clampString(
+    `${pad2(hours12)}:${mStr}:00 ${period}`,
+    BLUEPRINT_LIMITS.PC_DISPLAY_MAX,
+    ''
+  );
+}
+
+export function formatPcDisplayTo24h(display: string): string {
+  const mins = parseTimeDisplayToMinutes(display);
+  if (mins === null) return '';
+  const h = Math.floor(mins / 60) % 24;
+  const m = mins % 60;
+  return `${pad2(h)}:${pad2(m)}`;
+}
+
+export function computeMinutesBetween24h(
+  startTime: string,
+  endTime: string,
+  maxMinutes: number = BLUEPRINT_LIMITS.TIME_CORRECTION_MINUTES_MAX
+): number {
+  if (
+    !BLUEPRINT_LIMITS.SHIFT_START_PATTERN.test(startTime.trim()) ||
+    !BLUEPRINT_LIMITS.SHIFT_START_PATTERN.test(endTime.trim())
+  ) {
+    return 0;
+  }
+  const [sh, sm] = startTime.trim().split(':').map(Number);
+  const [eh, em] = endTime.trim().split(':').map(Number);
+  let diff = eh * 60 + em - (sh * 60 + sm);
+  if (diff <= 0) {
+    diff += 24 * 60;
+  }
+  return Math.min(maxMinutes, Math.max(0, diff));
+}
+
+export function computePunctualityFrom24h(
+  time24: string,
+  shiftStart: string,
+  graceMinutes: number
+): PunctualityStatus {
+  if (
+    !BLUEPRINT_LIMITS.SHIFT_START_PATTERN.test(time24.trim()) ||
+    !BLUEPRINT_LIMITS.SHIFT_START_PATTERN.test(shiftStart.trim())
+  ) {
+    return 'on_time';
+  }
+  const [th, tm] = time24.trim().split(':').map(Number);
+  const [sh, sm] = shiftStart.trim().split(':').map(Number);
+  const inMins = th * 60 + tm;
+  const allowedMins = sh * 60 + sm + Math.max(0, graceMinutes);
+  return inMins > allowedMins ? 'late' : 'on_time';
+}
+
+export function buildEpochMsForDateAnd24h(dateKey: string, hhmm: string): number {
+  if (
+    !BLUEPRINT_LIMITS.DATE_KEY_PATTERN.test(dateKey.trim()) ||
+    !BLUEPRINT_LIMITS.SHIFT_START_PATTERN.test(hhmm.trim())
+  ) {
+    return Date.now();
+  }
+  const parsed = Date.parse(`${dateKey.trim()}T${hhmm.trim()}:00`);
+  return Number.isFinite(parsed) ? parsed : Date.now();
+}

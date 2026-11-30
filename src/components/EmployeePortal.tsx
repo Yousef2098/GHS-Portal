@@ -22,15 +22,24 @@ import {
   where,
 } from 'firebase/firestore';
 import {
+  ActivityLogRecord,
   BLUEPRINT_LIMITS,
   EmployeeRecord,
   OfficeSettingsRecord,
+  OvertimeRequestRecord,
   PayslipRecord,
+  TimeCorrectionRequestRecord,
+  TimeCorrectionType,
   TimeLogRecord,
 } from '@/src/lib/blueprint';
 import {
   clockInEmployee,
   clockOutEmployee,
+  computeOvertimeMinutesBetween,
+  employeeCancelOvertimeRequest,
+  employeeCancelTimeCorrectionRequest,
+  employeeSubmitOvertimeRequest,
+  employeeSubmitTimeCorrectionRequest,
   employeeUpdateTimeLogNote,
   formatMoney,
   updateEmployeeProfile,
@@ -42,17 +51,28 @@ import {
   formatMapsHref,
 } from '@/src/lib/location';
 import {
+  computeMinutesBetween24h,
   formatDurationMinutes,
   formatLiveElapsed,
+  formatPcDisplayTo24h,
   usePcClock,
 } from '@/src/lib/pcClock';
+import { ActivityLogsView } from './ActivityLogsView';
 import { PayslipStatementModal } from './PayslipStatementModal';
+
+export type EmployeePortalTab =
+  | 'clock'
+  | 'logs'
+  | 'corrections'
+  | 'overtime'
+  | 'activity'
+  | 'payslips';
 
 interface EmployeePortalProps {
   initialEmployee: EmployeeRecord;
   officeSettings: OfficeSettingsRecord;
-  activeTab: 'clock' | 'logs' | 'payslips';
-  onChangeTab: (tab: 'clock' | 'logs' | 'payslips') => void;
+  activeTab: EmployeePortalTab;
+  onChangeTab: (tab: EmployeePortalTab) => void;
 }
 
 type LogFilter = 'all' | 'on_time' | 'late';
@@ -69,10 +89,53 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
   const [loadingLogs, setLoadingLogs] = useState(true);
   const [payslips, setPayslips] = useState<PayslipRecord[]>([]);
   const [loadingPayslips, setLoadingPayslips] = useState(true);
+  const [overtimeRequests, setOvertimeRequests] = useState<OvertimeRequestRecord[]>([]);
+  const [loadingOvertime, setLoadingOvertime] = useState(true);
+  const [correctionRequests, setCorrectionRequests] = useState<TimeCorrectionRequestRecord[]>([]);
+  const [loadingCorrections, setLoadingCorrections] = useState(true);
+  const [activityLogs, setActivityLogs] = useState<ActivityLogRecord[]>([]);
+  const [loadingActivity, setLoadingActivity] = useState(true);
   const [viewingPayslip, setViewingPayslip] = useState<PayslipRecord | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [noteInput, setNoteInput] = useState('');
   const [feedback, setFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+
+  // Overtime request form state
+  const [otForm, setOtForm] = useState({
+    dateKey: pcClock.dateKey,
+    startTime: '17:00',
+    endTime: '19:00',
+    reason: '',
+  });
+  const [submittingOt, setSubmittingOt] = useState(false);
+  const [cancellingOtId, setCancellingOtId] = useState<string | null>(null);
+  const [otFeedback, setOtFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+
+  // Time entry / correction request form state
+  const [tcrForm, setTcrForm] = useState<{
+    requestType: TimeCorrectionType;
+    targetLogId: string;
+    dateKey: string;
+    requestedTimeIn: string;
+    requestedTimeOut: string;
+    reason: string;
+  }>({
+    requestType: 'new_entry',
+    targetLogId: '',
+    dateKey: pcClock.dateKey,
+    requestedTimeIn: officeSettings.defaultShiftStart || '09:00',
+    requestedTimeOut: '17:00',
+    reason: '',
+  });
+  const [submittingTcr, setSubmittingTcr] = useState(false);
+  const [cancellingTcrId, setCancellingTcrId] = useState<string | null>(null);
+  const [tcrFeedback, setTcrFeedback] = useState<{
     type: 'success' | 'error';
     text: string;
   } | null>(null);
@@ -208,6 +271,97 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
     return () => unsubscribe();
   }, [initialEmployee.uid, activeAuthUid, usesStaffAuthLink]);
 
+  // Live subscription strictly to this employee's overtime requests
+  useEffect(() => {
+    const otQuery = usesStaffAuthLink
+      ? query(collection(db, 'overtime_requests'), where('authUid', '==', activeAuthUid))
+      : query(collection(db, 'overtime_requests'), where('employeeUid', '==', initialEmployee.uid));
+    const unsubscribe = onSnapshot(
+      otQuery,
+      (snapshot) => {
+        const items: OvertimeRequestRecord[] = snapshot.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<OvertimeRequestRecord, 'id'>),
+        }));
+        items.sort((a, b) => {
+          const dateCmp = b.dateKey.localeCompare(a.dateKey);
+          if (dateCmp !== 0) return dateCmp;
+          return (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0);
+        });
+        setOvertimeRequests(items);
+        setLoadingOvertime(false);
+      },
+      (error) => {
+        setLoadingOvertime(false);
+        handleFirestoreError(error, OperationType.LIST, 'overtime_requests');
+      }
+    );
+    return () => unsubscribe();
+  }, [initialEmployee.uid, activeAuthUid, usesStaffAuthLink]);
+
+  // Live subscription strictly to this employee's time correction requests
+  useEffect(() => {
+    const tcrQuery = usesStaffAuthLink
+      ? query(
+          collection(db, 'time_correction_requests'),
+          where('authUid', '==', activeAuthUid)
+        )
+      : query(
+          collection(db, 'time_correction_requests'),
+          where('employeeUid', '==', initialEmployee.uid)
+        );
+    const unsubscribe = onSnapshot(
+      tcrQuery,
+      (snapshot) => {
+        const items: TimeCorrectionRequestRecord[] = snapshot.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<TimeCorrectionRequestRecord, 'id'>),
+        }));
+        items.sort((a, b) => {
+          const dateCmp = b.dateKey.localeCompare(a.dateKey);
+          if (dateCmp !== 0) return dateCmp;
+          return (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0);
+        });
+        setCorrectionRequests(items);
+        setLoadingCorrections(false);
+      },
+      (error) => {
+        setLoadingCorrections(false);
+        handleFirestoreError(error, OperationType.LIST, 'time_correction_requests');
+      }
+    );
+    return () => unsubscribe();
+  }, [initialEmployee.uid, activeAuthUid, usesStaffAuthLink]);
+
+  // Live subscription strictly to this employee's activity logs
+  useEffect(() => {
+    const actQuery = usesStaffAuthLink
+      ? query(collection(db, 'activity_logs'), where('authUid', '==', activeAuthUid))
+      : query(
+          collection(db, 'activity_logs'),
+          where('targetEmployeeUid', '==', initialEmployee.uid)
+        );
+    const unsubscribe = onSnapshot(
+      actQuery,
+      (snapshot) => {
+        const items: ActivityLogRecord[] = snapshot.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<ActivityLogRecord, 'id'>),
+        }));
+        items.sort(
+          (a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0)
+        );
+        setActivityLogs(items);
+        setLoadingActivity(false);
+      },
+      (error) => {
+        setLoadingActivity(false);
+        handleFirestoreError(error, OperationType.LIST, 'activity_logs');
+      }
+    );
+    return () => unsubscribe();
+  }, [initialEmployee.uid, activeAuthUid, usesStaffAuthLink]);
+
   const activeLog = useMemo(() => {
     if (employee.currentStatus !== 'clocked_in' || !employee.activeLogId) {
       return undefined;
@@ -242,6 +396,54 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
       totalShifts: logs.length,
     };
   }, [logs, pcClock.dateKey, pcClock.epochMs]);
+
+  const otStats = useMemo(() => {
+    let pendingCount = 0;
+    let approvedMinutes = 0;
+    for (const item of overtimeRequests) {
+      if (item.status === 'pending') pendingCount += 1;
+      else if (item.status === 'approved') approvedMinutes += Math.max(0, item.approvedMinutes);
+    }
+    return {
+      pendingCount,
+      approvedHours: formatDurationMinutes(approvedMinutes),
+      totalCount: overtimeRequests.length,
+    };
+  }, [overtimeRequests]);
+
+  const otPreviewMinutes = useMemo(
+    () => computeOvertimeMinutesBetween(otForm.startTime, otForm.endTime),
+    [otForm.startTime, otForm.endTime]
+  );
+
+  const tcrStats = useMemo(() => {
+    let pendingCount = 0;
+    let approvedCount = 0;
+    for (const item of correctionRequests) {
+      if (item.status === 'pending') pendingCount += 1;
+      else if (item.status === 'approved') approvedCount += 1;
+    }
+    return {
+      pendingCount,
+      approvedCount,
+      totalCount: correctionRequests.length,
+    };
+  }, [correctionRequests]);
+
+  const tcrPreviewMinutes = useMemo(
+    () =>
+      computeMinutesBetween24h(
+        tcrForm.requestedTimeIn,
+        tcrForm.requestedTimeOut,
+        BLUEPRINT_LIMITS.TIME_CORRECTION_MINUTES_MAX
+      ),
+    [tcrForm.requestedTimeIn, tcrForm.requestedTimeOut]
+  );
+
+  const selectedTargetLog = useMemo(
+    () => logs.find((l) => l.id === tcrForm.targetLogId),
+    [logs, tcrForm.targetLogId]
+  );
 
   const filteredLogs = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -358,7 +560,12 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
     if (!editingLogNote) return;
     setSavingNote(true);
     try {
-      await employeeUpdateTimeLogNote(editingLogNote.id, editNoteText);
+      await employeeUpdateTimeLogNote(
+        editingLogNote.id,
+        editNoteText,
+        employee,
+        editingLogNote.pcDateKey
+      );
       setEditingLogNote(null);
       setFeedback({
         type: 'success',
@@ -371,6 +578,146 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
       });
     } finally {
       setSavingNote(false);
+    }
+  };
+
+  const handleSubmitOvertime = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setOtFeedback(null);
+    setSubmittingOt(true);
+    try {
+      await employeeSubmitOvertimeRequest(employee, otForm);
+      setOtForm((prev) => ({
+        ...prev,
+        reason: '',
+      }));
+      setOtFeedback({
+        type: 'success',
+        text: 'Overtime request submitted and awaiting Admin approval.',
+      });
+    } catch (error) {
+      setOtFeedback({
+        type: 'error',
+        text: error instanceof Error ? error.message : 'Unable to submit overtime request.',
+      });
+    } finally {
+      setSubmittingOt(false);
+    }
+  };
+
+  const handleCancelOvertime = async (req: OvertimeRequestRecord) => {
+    setOtFeedback(null);
+    setCancellingOtId(req.id);
+    try {
+      await employeeCancelOvertimeRequest(
+        req.id,
+        employee,
+        `Cancelled pending overtime for ${req.dateKey} (${req.startTime}–${req.endTime}).`
+      );
+      setOtFeedback({
+        type: 'success',
+        text: `Cancelled pending overtime request for ${req.dateKey}.`,
+      });
+    } catch (error) {
+      setOtFeedback({
+        type: 'error',
+        text: error instanceof Error ? error.message : 'Unable to cancel overtime request.',
+      });
+    } finally {
+      setCancellingOtId(null);
+    }
+  };
+
+  const openCorrectionForLog = (log: TimeLogRecord) => {
+    const in24 = formatPcDisplayTo24h(log.pcTimeInDisplay) || '09:00';
+    const out24 = formatPcDisplayTo24h(log.pcTimeOutDisplay) || '17:00';
+    setTcrForm({
+      requestType: 'correction',
+      targetLogId: log.id,
+      dateKey: log.pcDateKey,
+      requestedTimeIn: in24,
+      requestedTimeOut: out24,
+      reason: '',
+    });
+    setTcrFeedback(null);
+    onChangeTab('corrections');
+  };
+
+  const handleCorrectionTargetChange = (logId: string) => {
+    const found = logs.find((l) => l.id === logId);
+    if (!found) {
+      setTcrForm((prev) => ({ ...prev, targetLogId: logId }));
+      return;
+    }
+    setTcrForm((prev) => ({
+      ...prev,
+      targetLogId: logId,
+      dateKey: found.pcDateKey,
+      requestedTimeIn: formatPcDisplayTo24h(found.pcTimeInDisplay) || prev.requestedTimeIn,
+      requestedTimeOut: formatPcDisplayTo24h(found.pcTimeOutDisplay) || prev.requestedTimeOut,
+    }));
+  };
+
+  const handleSubmitCorrection = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setTcrFeedback(null);
+    setSubmittingTcr(true);
+    try {
+      const targetLog =
+        tcrForm.requestType === 'correction'
+          ? logs.find((l) => l.id === tcrForm.targetLogId)
+          : undefined;
+      await employeeSubmitTimeCorrectionRequest(employee, {
+        requestType: tcrForm.requestType,
+        targetLogId: targetLog?.id || '',
+        dateKey: tcrForm.dateKey,
+        originalTimeInDisplay: targetLog?.pcTimeInDisplay || '',
+        originalTimeOutDisplay: targetLog?.pcTimeOutDisplay || '',
+        requestedTimeIn: tcrForm.requestedTimeIn,
+        requestedTimeOut: tcrForm.requestedTimeOut,
+        reason: tcrForm.reason,
+      });
+      setTcrForm((prev) => ({
+        ...prev,
+        reason: '',
+      }));
+      setTcrFeedback({
+        type: 'success',
+        text: 'Time entry / correction request submitted and awaiting Admin approval.',
+      });
+    } catch (error) {
+      setTcrFeedback({
+        type: 'error',
+        text:
+          error instanceof Error
+            ? error.message
+            : 'Unable to submit time entry or correction request.',
+      });
+    } finally {
+      setSubmittingTcr(false);
+    }
+  };
+
+  const handleCancelCorrection = async (req: TimeCorrectionRequestRecord) => {
+    setTcrFeedback(null);
+    setCancellingTcrId(req.id);
+    try {
+      await employeeCancelTimeCorrectionRequest(
+        req.id,
+        employee,
+        `Cancelled pending ${req.requestType === 'new_entry' ? 'missed entry' : 'time correction'} for ${req.dateKey}.`
+      );
+      setTcrFeedback({
+        type: 'success',
+        text: `Cancelled pending request for ${req.dateKey}.`,
+      });
+    } catch (error) {
+      setTcrFeedback({
+        type: 'error',
+        text: error instanceof Error ? error.message : 'Unable to cancel request.',
+      });
+    } finally {
+      setCancellingTcrId(null);
     }
   };
 
@@ -431,7 +778,7 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
         </div>
 
         {/* Clean view switcher for smaller focus or quick jump */}
-        <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg self-start sm:self-auto">
+        <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg self-start sm:self-auto">
           <button
             type="button"
             onClick={() => onChangeTab('clock')}
@@ -453,6 +800,43 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
             }`}
           >
             My Logs ({logs.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => onChangeTab('corrections')}
+            className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeTab === 'corrections'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Corrections (
+            {tcrStats.pendingCount > 0 ? `${tcrStats.pendingCount} pending` : correctionRequests.length}
+            )
+          </button>
+          <button
+            type="button"
+            onClick={() => onChangeTab('overtime')}
+            className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeTab === 'overtime'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Overtime (
+            {otStats.pendingCount > 0 ? `${otStats.pendingCount} pending` : overtimeRequests.length}
+            )
+          </button>
+          <button
+            type="button"
+            onClick={() => onChangeTab('activity')}
+            className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeTab === 'activity'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Activity ({activityLogs.length})
           </button>
           <button
             type="button"
@@ -770,6 +1154,23 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                     {feedback.text}
                   </div>
                 )}
+
+                <div className="pt-2 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => onChangeTab('corrections')}
+                    className="font-semibold text-slate-700 hover:text-slate-950 underline underline-offset-2 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Time Entry / Correction (Admin Approval)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onChangeTab('overtime')}
+                    className="font-semibold text-[#1577C8] hover:text-slate-900 underline underline-offset-2 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Request Overtime (Admin Approval)
+                  </button>
+                </div>
               </div>
             </div>
           </section>
@@ -899,8 +1300,634 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
         </section>
       )}
 
+      {/* My Overtime Requests Tab */}
+      {activeTab === 'overtime' && (
+        <div key="emp-overtime-tab" className="space-y-6 animate-ghs-panel">
+          <section
+            aria-label="Overtime Summary"
+            className="grid grid-cols-1 sm:grid-cols-3 gap-4"
+          >
+            <div className="bg-white/92 backdrop-blur-md border border-slate-200 rounded-xl p-5 ghs-card-hover animate-ghs-stagger-1">
+              <p className="text-xs font-medium text-slate-500">Admin-Approved Overtime</p>
+              <p className="mt-2 font-mono tabular-nums text-2xl font-semibold text-emerald-700">
+                {otStats.approvedHours}
+              </p>
+            </div>
+            <div className="bg-white/92 backdrop-blur-md border border-slate-200 rounded-xl p-5 ghs-card-hover animate-ghs-stagger-2">
+              <p className="text-xs font-medium text-slate-500">Pending Admin Review</p>
+              <p className="mt-2 font-mono tabular-nums text-2xl font-semibold text-amber-700">
+                {otStats.pendingCount}
+              </p>
+            </div>
+            <div className="bg-white/92 backdrop-blur-md border border-slate-200 rounded-xl p-5 ghs-card-hover animate-ghs-stagger-3">
+              <p className="text-xs font-medium text-slate-500">Total OT Submissions</p>
+              <p className="mt-2 font-mono tabular-nums text-2xl font-semibold text-slate-900">
+                {otStats.totalCount}
+              </p>
+            </div>
+          </section>
+
+          <section className="bg-white/92 backdrop-blur-md border border-slate-200 rounded-xl p-6 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900">Submit Overtime Request</h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  All overtime requests start as pending. Only an Admin can approve overtime hours for payroll.
+                </p>
+              </div>
+              <span className="text-xs font-mono tabular-nums font-semibold text-slate-700">
+                Duration: {otPreviewMinutes > 0 ? formatDurationMinutes(otPreviewMinutes) : '--'}
+              </span>
+            </div>
+
+            <form onSubmit={handleSubmitOvertime} className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
+                <div>
+                  <label
+                    htmlFor="emp-ot-date"
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
+                    Overtime Date
+                  </label>
+                  <input
+                    id="emp-ot-date"
+                    type="date"
+                    required
+                    value={otForm.dateKey}
+                    onChange={(e) => setOtForm({ ...otForm, dateKey: e.target.value })}
+                    className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:bg-white focus:border-slate-900"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="emp-ot-start"
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
+                    Start Time
+                  </label>
+                  <input
+                    id="emp-ot-start"
+                    type="time"
+                    required
+                    value={otForm.startTime}
+                    onChange={(e) => setOtForm({ ...otForm, startTime: e.target.value })}
+                    className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:bg-white focus:border-slate-900"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="emp-ot-end"
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
+                    End Time
+                  </label>
+                  <input
+                    id="emp-ot-end"
+                    type="time"
+                    required
+                    value={otForm.endTime}
+                    onChange={(e) => setOtForm({ ...otForm, endTime: e.target.value })}
+                    className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:bg-white focus:border-slate-900"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="emp-ot-reason"
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
+                    Reason / Tasks Completed
+                  </label>
+                  <input
+                    id="emp-ot-reason"
+                    type="text"
+                    required
+                    maxLength={BLUEPRINT_LIMITS.NOTES_MAX}
+                    value={otForm.reason}
+                    onChange={(e) => setOtForm({ ...otForm, reason: e.target.value })}
+                    placeholder="End-of-shift patient endorsement..."
+                    className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-slate-900"
+                  />
+                </div>
+              </div>
+
+              {otFeedback && (
+                <div
+                  role="status"
+                  className={`text-xs px-3.5 py-2.5 rounded-lg border animate-ghs-panel ${
+                    otFeedback.type === 'success'
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                      : 'bg-red-50 border-red-200 text-red-700'
+                  }`}
+                >
+                  {otFeedback.text}
+                </div>
+              )}
+
+              <div className="flex items-center justify-end">
+                <button
+                  type="submit"
+                  disabled={submittingOt || otPreviewMinutes <= 0}
+                  className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {submittingOt ? 'Submitting...' : 'Submit Overtime Request'}
+                </button>
+              </div>
+            </form>
+          </section>
+
+          <section className="bg-white/92 backdrop-blur-md border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-6 py-5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900">My Overtime Requests</h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Track Admin approval status, approved hours, and reviewer notes
+                </p>
+              </div>
+              <div className="text-xs text-slate-500 font-mono tabular-nums">
+                {overtimeRequests.length} {overtimeRequests.length === 1 ? 'request' : 'requests'}
+              </div>
+            </div>
+
+            {loadingOvertime ? (
+              <div className="p-6 space-y-3" aria-busy="true">
+                {[1, 2, 3].map((row) => (
+                  <div key={row} className="h-10 bg-slate-100 rounded-md animate-pulse" />
+                ))}
+              </div>
+            ) : overtimeRequests.length === 0 ? (
+              <div className="px-6 py-14 text-center">
+                <Clock className="w-8 h-8 text-slate-300 mx-auto mb-3" />
+                <p className="text-sm font-medium text-slate-900">No overtime requests yet</p>
+                <p className="text-xs text-slate-500 mt-1">
+                  Submit an overtime request above whenever you work approved extra hours.
+                </p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-600">
+                      <th className="py-3 px-6 whitespace-nowrap">Date &amp; Window</th>
+                      <th className="py-3 px-4 text-right whitespace-nowrap">Requested</th>
+                      <th className="py-3 px-4 text-right whitespace-nowrap">Approved</th>
+                      <th className="py-3 px-4 whitespace-nowrap">Reason</th>
+                      <th className="py-3 px-4 whitespace-nowrap">Status</th>
+                      <th className="py-3 px-4 whitespace-nowrap">Approver (Admin)</th>
+                      <th className="py-3 px-4 whitespace-nowrap">Admin Note</th>
+                      <th className="py-3 px-6 text-right whitespace-nowrap">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-sm">
+                    {overtimeRequests.map((ot) => (
+                      <tr key={ot.id} className="hover:bg-slate-50/80 transition-colors">
+                        <td className="py-3 px-6 whitespace-nowrap">
+                          <div className="text-xs font-mono tabular-nums font-semibold text-slate-900">
+                            {ot.dateKey}
+                          </div>
+                          <div className="text-xs font-mono tabular-nums text-slate-500">
+                            {ot.startTime} – {ot.endTime}
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 font-mono tabular-nums text-xs text-slate-700 text-right whitespace-nowrap">
+                          {formatDurationMinutes(ot.requestedMinutes)}
+                        </td>
+                        <td className="py-3 px-4 font-mono tabular-nums text-xs font-semibold text-slate-900 text-right whitespace-nowrap">
+                          {ot.status === 'approved'
+                            ? formatDurationMinutes(ot.approvedMinutes)
+                            : '—'}
+                        </td>
+                        <td className="py-3 px-4 text-xs text-slate-600 max-w-[220px]">
+                          <span className="line-clamp-2" title={ot.reason}>
+                            {ot.reason}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 text-xs whitespace-nowrap">
+                          {ot.status === 'approved' ? (
+                            <span className="font-semibold text-emerald-700">Approved</span>
+                          ) : ot.status === 'rejected' ? (
+                            <span className="font-semibold text-red-700">Rejected</span>
+                          ) : (
+                            <span className="font-semibold text-amber-700">
+                              Pending Admin Approval
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 text-xs whitespace-nowrap">
+                          {ot.approverUid ? (
+                            <div>
+                              <div className="font-medium text-slate-900">{ot.approverName}</div>
+                              <div className="text-[11px] font-mono text-slate-500">
+                                {ot.approverEmail}
+                              </div>
+                            </div>
+                          ) : (
+                            <span className="text-slate-400">Admin Approval Required</span>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 text-xs text-slate-500 max-w-[180px] truncate">
+                          {ot.adminNote || '—'}
+                        </td>
+                        <td className="py-3 px-6 text-right whitespace-nowrap">
+                          {ot.status === 'pending' ? (
+                            <button
+                              type="button"
+                              onClick={() => void handleCancelOvertime(ot)}
+                              disabled={cancellingOtId === ot.id}
+                              className="text-xs font-medium text-red-700 hover:text-red-800 underline underline-offset-2 disabled:opacity-40 cursor-pointer"
+                            >
+                              {cancellingOtId === ot.id ? 'Cancelling...' : 'Cancel'}
+                            </button>
+                          ) : (
+                            <span className="text-xs text-slate-400">—</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {/* Time Entry & Time Correction Requests Tab */}
+      {activeTab === 'corrections' && (
+        <div key="emp-corrections-tab" className="space-y-6 animate-ghs-panel">
+          <section
+            aria-label="Time Correction Summary"
+            className="grid grid-cols-1 sm:grid-cols-3 gap-4"
+          >
+            <div className="bg-white/92 backdrop-blur-md border border-slate-200 rounded-xl p-5 ghs-card-hover animate-ghs-stagger-1">
+              <p className="text-xs font-medium text-slate-500">Approved &amp; Applied</p>
+              <p className="mt-2 font-mono tabular-nums text-2xl font-semibold text-emerald-700">
+                {tcrStats.approvedCount}
+              </p>
+            </div>
+            <div className="bg-white/92 backdrop-blur-md border border-slate-200 rounded-xl p-5 ghs-card-hover animate-ghs-stagger-2">
+              <p className="text-xs font-medium text-slate-500">Pending Admin Review</p>
+              <p className="mt-2 font-mono tabular-nums text-2xl font-semibold text-amber-700">
+                {tcrStats.pendingCount}
+              </p>
+            </div>
+            <div className="bg-white/92 backdrop-blur-md border border-slate-200 rounded-xl p-5 ghs-card-hover animate-ghs-stagger-3">
+              <p className="text-xs font-medium text-slate-500">Total Requests</p>
+              <p className="mt-2 font-mono tabular-nums text-2xl font-semibold text-slate-900">
+                {tcrStats.totalCount}
+              </p>
+            </div>
+          </section>
+
+          <section className="bg-white/92 backdrop-blur-md border border-slate-200 rounded-xl p-6 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900">
+                  Submit Time Entry / Time Correction Request
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Missed a clock-in or need an existing shift corrected? All requests require Admin
+                  approval before updating your official Time Logs.
+                </p>
+              </div>
+              <span className="text-xs font-mono tabular-nums font-semibold text-slate-700">
+                Requested Shift:{' '}
+                {tcrPreviewMinutes > 0 ? formatDurationMinutes(tcrPreviewMinutes) : '--'}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg w-fit">
+              <button
+                type="button"
+                onClick={() =>
+                  setTcrForm((prev) => ({
+                    ...prev,
+                    requestType: 'new_entry',
+                    targetLogId: '',
+                  }))
+                }
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                  tcrForm.requestType === 'new_entry'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Missed Time Entry
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const firstLog = logs[0];
+                  setTcrForm((prev) => ({
+                    ...prev,
+                    requestType: 'correction',
+                    targetLogId: prev.targetLogId || firstLog?.id || '',
+                    dateKey: firstLog?.pcDateKey || prev.dateKey,
+                    requestedTimeIn: firstLog
+                      ? formatPcDisplayTo24h(firstLog.pcTimeInDisplay) || prev.requestedTimeIn
+                      : prev.requestedTimeIn,
+                    requestedTimeOut: firstLog
+                      ? formatPcDisplayTo24h(firstLog.pcTimeOutDisplay) || prev.requestedTimeOut
+                      : prev.requestedTimeOut,
+                  }));
+                }}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                  tcrForm.requestType === 'correction'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Correct Existing Time Log
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitCorrection} className="space-y-4">
+              {tcrForm.requestType === 'correction' && (
+                <div>
+                  <label
+                    htmlFor="emp-tcr-log"
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
+                    Select Time Log to Correct
+                  </label>
+                  <select
+                    id="emp-tcr-log"
+                    required
+                    value={tcrForm.targetLogId}
+                    onChange={(e) => handleCorrectionTargetChange(e.target.value)}
+                    className="w-full px-3 py-2 text-xs font-mono bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:bg-white focus:border-slate-900"
+                  >
+                    {logs.length === 0 ? (
+                      <option value="">No existing time logs found</option>
+                    ) : (
+                      logs.map((l) => (
+                        <option key={l.id} value={l.id}>
+                          {l.pcDateKey} · {l.pcTimeInDisplay} – {l.pcTimeOutDisplay || 'Active'} (
+                          {formatDurationMinutes(l.durationMinutes)})
+                        </option>
+                      ))
+                    )}
+                  </select>
+                  {selectedTargetLog && (
+                    <p className="text-[11px] font-mono text-slate-500 mt-1">
+                      Original recorded time: {selectedTargetLog.pcTimeInDisplay} –{' '}
+                      {selectedTargetLog.pcTimeOutDisplay || 'Active'}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
+                <div>
+                  <label
+                    htmlFor="emp-tcr-date"
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
+                    Shift Date
+                  </label>
+                  <input
+                    id="emp-tcr-date"
+                    type="date"
+                    required
+                    value={tcrForm.dateKey}
+                    onChange={(e) => setTcrForm({ ...tcrForm, dateKey: e.target.value })}
+                    className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:bg-white focus:border-slate-900"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="emp-tcr-in"
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
+                    Requested Time In
+                  </label>
+                  <input
+                    id="emp-tcr-in"
+                    type="time"
+                    required
+                    value={tcrForm.requestedTimeIn}
+                    onChange={(e) => setTcrForm({ ...tcrForm, requestedTimeIn: e.target.value })}
+                    className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:bg-white focus:border-slate-900"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="emp-tcr-out"
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
+                    Requested Time Out
+                  </label>
+                  <input
+                    id="emp-tcr-out"
+                    type="time"
+                    required
+                    value={tcrForm.requestedTimeOut}
+                    onChange={(e) =>
+                      setTcrForm({ ...tcrForm, requestedTimeOut: e.target.value })
+                    }
+                    className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:bg-white focus:border-slate-900"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="emp-tcr-reason"
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
+                    Reason / Explanation
+                  </label>
+                  <input
+                    id="emp-tcr-reason"
+                    type="text"
+                    required
+                    maxLength={BLUEPRINT_LIMITS.NOTES_MAX}
+                    value={tcrForm.reason}
+                    onChange={(e) => setTcrForm({ ...tcrForm, reason: e.target.value })}
+                    placeholder="Forgot to punch out after shift..."
+                    className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-slate-900"
+                  />
+                </div>
+              </div>
+
+              {tcrFeedback && (
+                <div
+                  role="status"
+                  className={`text-xs px-3.5 py-2.5 rounded-lg border animate-ghs-panel ${
+                    tcrFeedback.type === 'success'
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                      : 'bg-red-50 border-red-200 text-red-700'
+                  }`}
+                >
+                  {tcrFeedback.text}
+                </div>
+              )}
+
+              <div className="flex items-center justify-end">
+                <button
+                  type="submit"
+                  disabled={
+                    submittingTcr ||
+                    tcrPreviewMinutes <= 0 ||
+                    (tcrForm.requestType === 'correction' && !tcrForm.targetLogId)
+                  }
+                  className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {submittingTcr ? 'Submitting...' : 'Submit for Admin Approval'}
+                </button>
+              </div>
+            </form>
+          </section>
+
+          <section className="bg-white/92 backdrop-blur-md border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-6 py-5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900">
+                  My Time Entry &amp; Correction Requests
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Admin-approved entries automatically appear in your Time Logs
+                </p>
+              </div>
+              <div className="text-xs text-slate-500 font-mono tabular-nums">
+                {correctionRequests.length}{' '}
+                {correctionRequests.length === 1 ? 'request' : 'requests'}
+              </div>
+            </div>
+
+            {loadingCorrections ? (
+              <div className="p-6 space-y-3" aria-busy="true">
+                {[1, 2, 3].map((row) => (
+                  <div key={row} className="h-10 bg-slate-100 rounded-md animate-pulse" />
+                ))}
+              </div>
+            ) : correctionRequests.length === 0 ? (
+              <div className="px-6 py-14 text-center">
+                <Clock className="w-8 h-8 text-slate-300 mx-auto mb-3" />
+                <p className="text-sm font-medium text-slate-900">
+                  No time entry or correction requests yet
+                </p>
+                <p className="text-xs text-slate-500 mt-1">
+                  Submit a missed punch or log correction above for Admin review.
+                </p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-600">
+                      <th className="py-3 px-6 whitespace-nowrap">Date &amp; Type</th>
+                      <th className="py-3 px-4 whitespace-nowrap">Requested</th>
+                      <th className="py-3 px-4 whitespace-nowrap">Approved</th>
+                      <th className="py-3 px-4 whitespace-nowrap">Reason</th>
+                      <th className="py-3 px-4 whitespace-nowrap">Status</th>
+                      <th className="py-3 px-4 whitespace-nowrap">Approver (Admin)</th>
+                      <th className="py-3 px-4 whitespace-nowrap">Admin Note</th>
+                      <th className="py-3 px-6 text-right whitespace-nowrap">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-sm">
+                    {correctionRequests.map((req) => (
+                      <tr key={req.id} className="hover:bg-slate-50/80 transition-colors">
+                        <td className="py-3 px-6 whitespace-nowrap">
+                          <div className="text-xs font-mono tabular-nums font-semibold text-slate-900">
+                            {req.dateKey}
+                          </div>
+                          <div className="text-[11px] font-medium text-[#1577C8]">
+                            {req.requestType === 'new_entry'
+                              ? 'Missed Time Entry'
+                              : 'Time Correction'}
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 text-xs font-mono tabular-nums text-slate-800 whitespace-nowrap">
+                          <div>
+                            {req.requestedTimeIn} – {req.requestedTimeOut}
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            {formatDurationMinutes(req.requestedMinutes)}
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 text-xs font-mono tabular-nums font-semibold text-slate-900 whitespace-nowrap">
+                          {req.status === 'approved' ? (
+                            <div>
+                              <div>
+                                {req.approvedTimeIn} – {req.approvedTimeOut}
+                              </div>
+                              <div className="text-[11px] font-normal text-emerald-700">
+                                {formatDurationMinutes(req.approvedMinutes)}
+                              </div>
+                            </div>
+                          ) : (
+                            '—'
+                          )}
+                        </td>
+                        <td className="py-3 px-4 text-xs text-slate-600 max-w-[220px]">
+                          <span className="line-clamp-2" title={req.reason}>
+                            {req.reason}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 text-xs whitespace-nowrap">
+                          {req.status === 'approved' ? (
+                            <span className="font-semibold text-emerald-700">Approved</span>
+                          ) : req.status === 'rejected' ? (
+                            <span className="font-semibold text-red-700">Rejected</span>
+                          ) : (
+                            <span className="font-semibold text-amber-700">
+                              Pending Admin Approval
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 text-xs whitespace-nowrap">
+                          {req.approverUid ? (
+                            <div>
+                              <div className="font-medium text-slate-900">{req.approverName}</div>
+                              <div className="text-[11px] font-mono text-slate-500">
+                                {req.approverEmail}
+                              </div>
+                            </div>
+                          ) : (
+                            <span className="text-slate-400">Admin Approval Required</span>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 text-xs text-slate-500 max-w-[180px] truncate">
+                          {req.adminNote || '—'}
+                        </td>
+                        <td className="py-3 px-6 text-right whitespace-nowrap">
+                          {req.status === 'pending' ? (
+                            <button
+                              type="button"
+                              onClick={() => void handleCancelCorrection(req)}
+                              disabled={cancellingTcrId === req.id}
+                              className="text-xs font-medium text-red-700 hover:text-red-800 underline underline-offset-2 disabled:opacity-40 cursor-pointer"
+                            >
+                              {cancellingTcrId === req.id ? 'Cancelling...' : 'Cancel'}
+                            </button>
+                          ) : (
+                            <span className="text-xs text-slate-400">—</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {/* My Activity Logs Tab */}
+      {activeTab === 'activity' && (
+        <div key="emp-activity-tab" className="animate-ghs-panel">
+          <ActivityLogsView
+            logs={activityLogs}
+            loading={loadingActivity}
+            isAdminView={false}
+            title="My Activity History"
+            subtitle="Audit log of your time punches, note updates, overtime, time corrections, and Admin approvals"
+          />
+        </div>
+      )}
+
       {/* Personal Attendance Logs Section (Visible on clock & logs tabs) */}
-      {activeTab !== 'payslips' && (
+      {(activeTab === 'clock' || activeTab === 'logs') && (
       <section
         key={`emp-logs-${activeTab}`}
         className="bg-white/92 backdrop-blur-md border border-slate-200 rounded-xl overflow-hidden animate-ghs-panel"
@@ -1092,18 +2119,28 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                           <span className="text-slate-600">Completed</span>
                         )}
                       </td>
-                      <td className="py-3 px-6 text-xs text-slate-600 max-w-[240px]">
-                        <div className="flex items-center justify-between gap-2">
+                      <td className="py-3 px-6 text-xs text-slate-600 max-w-[260px]">
+                        <div className="flex items-center justify-between gap-2.5">
                           <span className="truncate">{log.notes || '—'}</span>
-                          <button
-                            type="button"
-                            onClick={() => openEditNoteModal(log)}
-                            title="Edit shift note"
-                            className="inline-flex items-center gap-1 text-[11px] font-medium text-[#1577C8] hover:text-slate-900 shrink-0 cursor-pointer"
-                          >
-                            <Edit3 className="w-3 h-3" />
-                            Note
-                          </button>
+                          <div className="inline-flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => openEditNoteModal(log)}
+                              title="Edit shift note"
+                              className="inline-flex items-center gap-1 text-[11px] font-medium text-[#1577C8] hover:text-slate-900 cursor-pointer"
+                            >
+                              <Edit3 className="w-3 h-3" />
+                              Note
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openCorrectionForLog(log)}
+                              title="Request time correction from Admin"
+                              className="text-[11px] font-medium text-slate-600 hover:text-slate-900 underline underline-offset-2 cursor-pointer"
+                            >
+                              Correct
+                            </button>
+                          </div>
                         </div>
                       </td>
                     </tr>

@@ -813,6 +813,218 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "OvertimeRequest": {
+      "title": "OvertimeRequest",
+      "description": "Employee overtime requests where only verified Admins can approve or reject.",
+      "type": "object",
+      "properties": {
+        "employeeUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "employeeName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "employeeEmail": { "type": "string", "minLength": 3, "maxLength": 150 },
+        "employeeCode": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "department": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "dateKey": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "startTime": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 5,
+          "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$"
+        },
+        "endTime": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 5,
+          "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$"
+        },
+        "requestedMinutes": { "type": "number" },
+        "approvedMinutes": { "type": "number" },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "approverUid": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "approverName": { "type": "string", "minLength": 0, "maxLength": 100 },
+        "approverEmail": { "type": "string", "minLength": 0, "maxLength": 150 },
+        "adminNote": { "type": "string", "minLength": 0, "maxLength": 240 },
+        "decidedAtIso": { "type": "string", "minLength": 0, "maxLength": 64 },
+        "authUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "employeeUid",
+        "employeeName",
+        "employeeEmail",
+        "employeeCode",
+        "department",
+        "dateKey",
+        "startTime",
+        "endTime",
+        "requestedMinutes",
+        "approvedMinutes",
+        "reason",
+        "status",
+        "approverUid",
+        "approverName",
+        "approverEmail",
+        "adminNote",
+        "decidedAtIso",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TimeCorrectionRequest": {
+      "title": "TimeCorrectionRequest",
+      "description": "Employee missed time-entry or time-correction requests where only verified Admins can approve or reject.",
+      "type": "object",
+      "properties": {
+        "employeeUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "employeeName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "employeeEmail": { "type": "string", "minLength": 3, "maxLength": 150 },
+        "employeeCode": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "department": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "requestType": { "type": "string", "enum": ["new_entry", "correction"] },
+        "targetLogId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "dateKey": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "originalTimeInDisplay": { "type": "string", "minLength": 0, "maxLength": 32 },
+        "originalTimeOutDisplay": { "type": "string", "minLength": 0, "maxLength": 32 },
+        "requestedTimeIn": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 5,
+          "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$"
+        },
+        "requestedTimeOut": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 5,
+          "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$"
+        },
+        "approvedTimeIn": { "type": "string", "minLength": 0, "maxLength": 5 },
+        "approvedTimeOut": { "type": "string", "minLength": 0, "maxLength": 5 },
+        "requestedMinutes": { "type": "number" },
+        "approvedMinutes": { "type": "number" },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "approverUid": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "approverName": { "type": "string", "minLength": 0, "maxLength": 100 },
+        "approverEmail": { "type": "string", "minLength": 0, "maxLength": 150 },
+        "adminNote": { "type": "string", "minLength": 0, "maxLength": 240 },
+        "decidedAtIso": { "type": "string", "minLength": 0, "maxLength": 64 },
+        "appliedLogId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "authUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "employeeUid",
+        "employeeName",
+        "employeeEmail",
+        "employeeCode",
+        "department",
+        "requestType",
+        "targetLogId",
+        "dateKey",
+        "originalTimeInDisplay",
+        "originalTimeOutDisplay",
+        "requestedTimeIn",
+        "requestedTimeOut",
+        "approvedTimeIn",
+        "approvedTimeOut",
+        "requestedMinutes",
+        "approvedMinutes",
+        "reason",
+        "status",
+        "approverUid",
+        "approverName",
+        "approverEmail",
+        "adminNote",
+        "decidedAtIso",
+        "appliedLogId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ActivityLog": {
+      "title": "ActivityLog",
+      "description": "Immutable audit log of employee and admin actions across the portal.",
+      "type": "object",
+      "properties": {
+        "actorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "actorEmail": { "type": "string", "minLength": 0, "maxLength": 150 },
+        "actorRole": { "type": "string", "enum": ["admin", "employee"] },
+        "action": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "category": {
+          "type": "string",
+          "enum": ["attendance", "overtime", "time_correction", "payroll", "account", "settings"]
+        },
+        "targetEmployeeUid": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "targetLabel": { "type": "string", "minLength": 0, "maxLength": 150 },
+        "details": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "pcDateKey": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "pcTimeDisplay": { "type": "string", "minLength": 0, "maxLength": 32 },
+        "authUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "actorUid",
+        "actorName",
+        "actorEmail",
+        "actorRole",
+        "action",
+        "category",
+        "targetEmployeeUid",
+        "targetLabel",
+        "details",
+        "pcDateKey",
+        "pcTimeDisplay",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -859,6 +1071,18 @@
     "/password_reset_requests/{requestId}": {
       "schema": { "$ref": "#/entities/PasswordResetRequest" },
       "description": "Forgot-password requests submitted by staff for admin password reset."
+    },
+    "/overtime_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/OvertimeRequest" },
+      "description": "Employee overtime requests where only verified Admins can approve or reject."
+    },
+    "/time_correction_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/TimeCorrectionRequest" },
+      "description": "Employee missed time-entry and time-correction requests where only verified Admins can approve or reject."
+    },
+    "/activity_logs/{activityId}": {
+      "schema": { "$ref": "#/entities/ActivityLog" },
+      "description": "Immutable portal activity and audit trail readable by admins and scoped to owners for employee actions."
     }
   }
 }

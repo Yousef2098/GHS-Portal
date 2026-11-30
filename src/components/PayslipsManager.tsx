@@ -14,6 +14,7 @@ import {
   AttendanceStatusRecord,
   BLUEPRINT_LIMITS,
   EmployeeRecord,
+  OvertimeRequestRecord,
   PayslipCurrency,
   PayslipRecord,
   PayslipStatus,
@@ -33,6 +34,7 @@ interface PayslipsManagerProps {
   employees: EmployeeRecord[];
   logs: TimeLogRecord[];
   attendanceStatuses: AttendanceStatusRecord[];
+  overtimeRequests: OvertimeRequestRecord[];
   payslips: PayslipRecord[];
   todayDateKey: string;
   nowEpochMs: number;
@@ -44,6 +46,7 @@ export const PayslipsManager: React.FC<PayslipsManagerProps> = ({
   employees,
   logs,
   attendanceStatuses,
+  overtimeRequests,
   payslips,
   todayDateKey,
   nowEpochMs,
@@ -103,11 +106,31 @@ export const PayslipsManager: React.FC<PayslipsManagerProps> = ({
     return Math.round((totalMinutes / 60) * 100) / 100;
   };
 
+  const computeApprovedOvertimeHours = (
+    uid: string,
+    startDate: string,
+    endDate: string
+  ): number => {
+    let totalMinutes = 0;
+    for (const ot of overtimeRequests) {
+      if (
+        ot.employeeUid === uid &&
+        ot.status === 'approved' &&
+        ot.dateKey >= startDate &&
+        ot.dateKey <= endDate
+      ) {
+        totalMinutes += Math.max(0, ot.approvedMinutes);
+      }
+    }
+    return Math.round((totalMinutes / 60) * 100) / 100;
+  };
+
   const openCreateModal = () => {
     const defaultEmp = employees[0];
     const start = todayDateKey.slice(0, 8) + '01';
     const end = todayDateKey;
     const hours = defaultEmp ? computeLoggedHours(defaultEmp.uid, start, end) : 0;
+    const otHours = defaultEmp ? computeApprovedOvertimeHours(defaultEmp.uid, start, end) : 0;
     setEditingPayslip(null);
     setSelectedUid(defaultEmp?.uid || '');
     setForm({
@@ -118,7 +141,7 @@ export const PayslipsManager: React.FC<PayslipsManagerProps> = ({
       currency: 'PHP',
       hourlyRate: 0,
       regularHours: hours,
-      overtimeHours: 0,
+      overtimeHours: otHours,
       basicPay: 0,
       overtimePay: 0,
       allowances: 0,
@@ -154,12 +177,23 @@ export const PayslipsManager: React.FC<PayslipsManagerProps> = ({
   const handleSyncHoursFromLogs = () => {
     if (!selectedUid) return;
     const hours = computeLoggedHours(selectedUid, form.payPeriodStart, form.payPeriodEnd);
+    const otHours = computeApprovedOvertimeHours(
+      selectedUid,
+      form.payPeriodStart,
+      form.payPeriodEnd
+    );
     const nextBasic =
       form.hourlyRate > 0 ? Math.round(hours * form.hourlyRate * 100) / 100 : form.basicPay;
+    const nextOtPay =
+      form.hourlyRate > 0
+        ? Math.round(otHours * form.hourlyRate * 1.25 * 100) / 100
+        : form.overtimePay;
     setForm((prev) => ({
       ...prev,
       regularHours: hours,
+      overtimeHours: otHours,
       basicPay: nextBasic,
+      overtimePay: nextOtPay,
     }));
   };
 
@@ -433,13 +467,23 @@ export const PayslipsManager: React.FC<PayslipsManagerProps> = ({
                       const nextUid = e.target.value;
                       setSelectedUid(nextUid);
                       const hrs = computeLoggedHours(nextUid, form.payPeriodStart, form.payPeriodEnd);
+                      const otHrs = computeApprovedOvertimeHours(
+                        nextUid,
+                        form.payPeriodStart,
+                        form.payPeriodEnd
+                      );
                       setForm((prev) => ({
                         ...prev,
                         regularHours: hrs,
+                        overtimeHours: otHrs,
                         basicPay:
                           prev.hourlyRate > 0
                             ? Math.round(hrs * prev.hourlyRate * 100) / 100
                             : prev.basicPay,
+                        overtimePay:
+                          prev.hourlyRate > 0
+                            ? Math.round(otHrs * prev.hourlyRate * 1.25 * 100) / 100
+                            : prev.overtimePay,
                       }));
                     }}
                     className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg disabled:opacity-60 focus:outline-none focus:bg-white focus:border-slate-900"
@@ -503,7 +547,7 @@ export const PayslipsManager: React.FC<PayslipsManagerProps> = ({
 
               <div className="flex items-center justify-between bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2.5">
                 <span className="text-xs text-slate-600">
-                  Pull completed shift hours from attendance logs for this period
+                  Pull completed shift hours &amp; Admin-approved overtime for this period
                 </span>
                 <button
                   type="button"
@@ -689,6 +733,7 @@ export const PayslipsManager: React.FC<PayslipsManagerProps> = ({
           employees={employees}
           logs={logs}
           attendanceStatuses={attendanceStatuses}
+          overtimeRequests={overtimeRequests}
           payslips={payslips}
           defaultStartDate={`${todayDateKey.slice(0, 8)}01`}
           defaultEndDate={todayDateKey}

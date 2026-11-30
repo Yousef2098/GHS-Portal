@@ -8,7 +8,7 @@ import { Monitor } from 'lucide-react';
 import { User, onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
 import { doc, onSnapshot } from 'firebase/firestore';
 import { AdminPortal, AdminViewTab } from './components/AdminPortal';
-import { EmployeePortal } from './components/EmployeePortal';
+import { EmployeePortal, EmployeePortalTab } from './components/EmployeePortal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { SignInView } from './components/SignInView';
 import { TopBar } from './components/TopBar';
@@ -59,7 +59,7 @@ function PortalApp() {
   const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
-  const [employeeTab, setEmployeeTab] = useState<'clock' | 'logs' | 'payslips'>('clock');
+  const [employeeTab, setEmployeeTab] = useState<EmployeePortalTab>('clock');
   const [adminTab, setAdminTab] = useState<AdminViewTab>(
     portalHint === 'employee' ? 'my_clock' : 'dashboard'
   );
@@ -285,8 +285,11 @@ function PortalApp() {
               isAdmin
                 ? [
                     { id: 'dashboard', label: 'Dashboard' },
-                    { id: 'live', label: 'Live Attendance' },
+                    { id: 'live', label: 'Live' },
                     { id: 'logs', label: 'Time Logs' },
+                    { id: 'corrections', label: 'Corrections' },
+                    { id: 'overtime', label: 'Overtime' },
+                    { id: 'activity', label: 'Activity Logs' },
                     { id: 'payslips', label: 'Payslips' },
                     { id: 'settings', label: 'Settings' },
                     { id: 'my_clock', label: 'My Clock' },
@@ -294,6 +297,9 @@ function PortalApp() {
                 : [
                     { id: 'clock', label: 'Time Clock' },
                     { id: 'logs', label: 'My Logs' },
+                    { id: 'corrections', label: 'Corrections' },
+                    { id: 'overtime', label: 'Overtime' },
+                    { id: 'activity', label: 'Activity' },
                     { id: 'payslips', label: 'My Payslips' },
                   ]
             }
@@ -302,7 +308,7 @@ function PortalApp() {
               if (isAdmin) {
                 setAdminTab(id as AdminViewTab);
               } else {
-                setEmployeeTab(id as 'clock' | 'logs' | 'payslips');
+                setEmployeeTab(id as EmployeePortalTab);
               }
             }}
             actionLabel="Sign Out"

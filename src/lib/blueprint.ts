@@ -33,6 +33,8 @@ export const BLUEPRINT_LIMITS = {
   USERNAME_PATTERN: /^[a-z0-9_-]+$/,
   PASSWORD_MIN: 6,
   PASSWORD_MAX: 128,
+  OVERTIME_MINUTES_MAX: 720,
+  TIME_CORRECTION_MINUTES_MAX: 1440,
 } as const;
 
 export type ClockStatus = 'clocked_in' | 'clocked_out';
@@ -43,6 +45,17 @@ export type PayslipStatus = 'draft' | 'issued';
 export type StaffAccountStatus = 'active' | 'disabled';
 export type PasswordResetStatus = 'pending' | 'resolved' | 'dismissed';
 export type EmployeeAccountType = 'google' | 'staff';
+export type OvertimeRequestStatus = 'pending' | 'approved' | 'rejected';
+export type TimeCorrectionType = 'new_entry' | 'correction';
+export type TimeCorrectionStatus = 'pending' | 'approved' | 'rejected';
+export type ActivityActorRole = 'admin' | 'employee';
+export type ActivityCategory =
+  | 'attendance'
+  | 'overtime'
+  | 'time_correction'
+  | 'payroll'
+  | 'account'
+  | 'settings';
 
 export interface StaffLoginLookupRecord {
   username: string;
@@ -133,6 +146,78 @@ export interface AttendanceStatusRecord {
   authUid?: string;
   createdAt: Timestamp | null;
   updatedAt: Timestamp | null;
+}
+
+export interface OvertimeRequestRecord {
+  id: string;
+  employeeUid: string;
+  employeeName: string;
+  employeeEmail: string;
+  employeeCode: string;
+  department: string;
+  dateKey: string;
+  startTime: string;
+  endTime: string;
+  requestedMinutes: number;
+  approvedMinutes: number;
+  reason: string;
+  status: OvertimeRequestStatus;
+  approverUid: string;
+  approverName: string;
+  approverEmail: string;
+  adminNote: string;
+  decidedAtIso: string;
+  authUid?: string;
+  createdAt: Timestamp | null;
+  updatedAt: Timestamp | null;
+}
+
+export interface TimeCorrectionRequestRecord {
+  id: string;
+  employeeUid: string;
+  employeeName: string;
+  employeeEmail: string;
+  employeeCode: string;
+  department: string;
+  requestType: TimeCorrectionType;
+  targetLogId: string;
+  dateKey: string;
+  originalTimeInDisplay: string;
+  originalTimeOutDisplay: string;
+  requestedTimeIn: string;
+  requestedTimeOut: string;
+  approvedTimeIn: string;
+  approvedTimeOut: string;
+  requestedMinutes: number;
+  approvedMinutes: number;
+  reason: string;
+  status: TimeCorrectionStatus;
+  approverUid: string;
+  approverName: string;
+  approverEmail: string;
+  adminNote: string;
+  decidedAtIso: string;
+  appliedLogId: string;
+  authUid?: string;
+  createdAt: Timestamp | null;
+  updatedAt: Timestamp | null;
+}
+
+export interface ActivityLogRecord {
+  id: string;
+  actorUid: string;
+  actorName: string;
+  actorEmail: string;
+  actorRole: ActivityActorRole;
+  action: string;
+  category: ActivityCategory;
+  targetEmployeeUid: string;
+  targetLabel: string;
+  details: string;
+  pcDateKey: string;
+  pcTimeDisplay: string;
+  authUid?: string;
+  createdAt: Timestamp | null;
 }
 
 export interface EmployeeRecord {

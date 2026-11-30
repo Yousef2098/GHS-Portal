@@ -343,6 +343,117 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidOvertimeRequest(data) {
+      return data.keys().hasAll([
+          'employeeUid', 'employeeName', 'employeeEmail', 'employeeCode', 'department',
+          'dateKey', 'startTime', 'endTime', 'requestedMinutes', 'approvedMinutes',
+          'reason', 'status', 'approverUid', 'approverName', 'approverEmail',
+          'adminNote', 'decidedAtIso', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'employeeUid', 'employeeName', 'employeeEmail', 'employeeCode', 'department',
+          'dateKey', 'startTime', 'endTime', 'requestedMinutes', 'approvedMinutes',
+          'reason', 'status', 'approverUid', 'approverName', 'approverEmail',
+          'adminNote', 'decidedAtIso', 'authUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.employeeUid)
+        && data.employeeName is string && data.employeeName.size() >= 1 && data.employeeName.size() <= 100
+        && data.employeeEmail is string && data.employeeEmail.size() >= 3 && data.employeeEmail.size() <= 150
+        && data.employeeCode is string && data.employeeCode.size() >= 1 && data.employeeCode.size() <= 32
+        && data.department is string && data.department.size() >= 1 && data.department.size() <= 60
+        && data.dateKey is string && data.dateKey.size() == 10 && data.dateKey.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.startTime is string && data.startTime.size() == 5 && data.startTime.matches('^([01]\\d|2[0-3]):[0-5]\\d$')
+        && data.endTime is string && data.endTime.size() == 5 && data.endTime.matches('^([01]\\d|2[0-3]):[0-5]\\d$')
+        && data.requestedMinutes is number && data.requestedMinutes >= 1 && data.requestedMinutes <= 720
+        && data.approvedMinutes is number && data.approvedMinutes >= 0 && data.approvedMinutes <= 720
+        && data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 240
+        && data.status in ['pending', 'approved', 'rejected']
+        && data.approverUid is string && data.approverUid.size() <= 128
+        && (data.approverUid == '' || isValidId(data.approverUid))
+        && data.approverName is string && data.approverName.size() <= 100
+        && data.approverEmail is string && data.approverEmail.size() <= 150
+        && data.adminNote is string && data.adminNote.size() <= 240
+        && data.decidedAtIso is string && data.decidedAtIso.size() <= 64
+        && (!('authUid' in data) || isValidId(data.authUid))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTimeCorrectionRequest(data) {
+      return data.keys().hasAll([
+          'employeeUid', 'employeeName', 'employeeEmail', 'employeeCode', 'department',
+          'requestType', 'targetLogId', 'dateKey', 'originalTimeInDisplay', 'originalTimeOutDisplay',
+          'requestedTimeIn', 'requestedTimeOut', 'approvedTimeIn', 'approvedTimeOut',
+          'requestedMinutes', 'approvedMinutes', 'reason', 'status',
+          'approverUid', 'approverName', 'approverEmail', 'adminNote', 'decidedAtIso',
+          'appliedLogId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'employeeUid', 'employeeName', 'employeeEmail', 'employeeCode', 'department',
+          'requestType', 'targetLogId', 'dateKey', 'originalTimeInDisplay', 'originalTimeOutDisplay',
+          'requestedTimeIn', 'requestedTimeOut', 'approvedTimeIn', 'approvedTimeOut',
+          'requestedMinutes', 'approvedMinutes', 'reason', 'status',
+          'approverUid', 'approverName', 'approverEmail', 'adminNote', 'decidedAtIso',
+          'appliedLogId', 'authUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.employeeUid)
+        && data.employeeName is string && data.employeeName.size() >= 1 && data.employeeName.size() <= 100
+        && data.employeeEmail is string && data.employeeEmail.size() >= 3 && data.employeeEmail.size() <= 150
+        && data.employeeCode is string && data.employeeCode.size() >= 1 && data.employeeCode.size() <= 32
+        && data.department is string && data.department.size() >= 1 && data.department.size() <= 60
+        && data.requestType in ['new_entry', 'correction']
+        && data.targetLogId is string && data.targetLogId.size() <= 128
+        && (data.targetLogId == '' || isValidId(data.targetLogId))
+        && data.dateKey is string && data.dateKey.size() == 10 && data.dateKey.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.originalTimeInDisplay is string && data.originalTimeInDisplay.size() <= 32
+        && data.originalTimeOutDisplay is string && data.originalTimeOutDisplay.size() <= 32
+        && data.requestedTimeIn is string && data.requestedTimeIn.size() == 5 && data.requestedTimeIn.matches('^([01]\\d|2[0-3]):[0-5]\\d$')
+        && data.requestedTimeOut is string && data.requestedTimeOut.size() == 5 && data.requestedTimeOut.matches('^([01]\\d|2[0-3]):[0-5]\\d$')
+        && data.approvedTimeIn is string && (data.approvedTimeIn == '' || (data.approvedTimeIn.size() == 5 && data.approvedTimeIn.matches('^([01]\\d|2[0-3]):[0-5]\\d$')))
+        && data.approvedTimeOut is string && (data.approvedTimeOut == '' || (data.approvedTimeOut.size() == 5 && data.approvedTimeOut.matches('^([01]\\d|2[0-3]):[0-5]\\d$')))
+        && data.requestedMinutes is number && data.requestedMinutes >= 1 && data.requestedMinutes <= 1440
+        && data.approvedMinutes is number && data.approvedMinutes >= 0 && data.approvedMinutes <= 1440
+        && data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 240
+        && data.status in ['pending', 'approved', 'rejected']
+        && data.approverUid is string && data.approverUid.size() <= 128
+        && (data.approverUid == '' || isValidId(data.approverUid))
+        && data.approverName is string && data.approverName.size() <= 100
+        && data.approverEmail is string && data.approverEmail.size() <= 150
+        && data.adminNote is string && data.adminNote.size() <= 240
+        && data.decidedAtIso is string && data.decidedAtIso.size() <= 64
+        && data.appliedLogId is string && data.appliedLogId.size() <= 128
+        && (data.appliedLogId == '' || isValidId(data.appliedLogId))
+        && (!('authUid' in data) || isValidId(data.authUid))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidActivityLog(data) {
+      return data.keys().hasAll([
+          'actorUid', 'actorName', 'actorEmail', 'actorRole', 'action', 'category',
+          'targetEmployeeUid', 'targetLabel', 'details', 'pcDateKey', 'pcTimeDisplay', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'actorUid', 'actorName', 'actorEmail', 'actorRole', 'action', 'category',
+          'targetEmployeeUid', 'targetLabel', 'details', 'pcDateKey', 'pcTimeDisplay',
+          'authUid', 'createdAt'
+        ])
+        && isValidId(data.actorUid)
+        && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 100
+        && data.actorEmail is string && data.actorEmail.size() <= 150
+        && data.actorRole in ['admin', 'employee']
+        && data.action is string && data.action.size() >= 1 && data.action.size() <= 60
+        && data.category in ['attendance', 'overtime', 'time_correction', 'payroll', 'account', 'settings']
+        && data.targetEmployeeUid is string && data.targetEmployeeUid.size() <= 128
+        && (data.targetEmployeeUid == '' || isValidId(data.targetEmployeeUid))
+        && data.targetLabel is string && data.targetLabel.size() <= 150
+        && data.details is string && data.details.size() >= 1 && data.details.size() <= 240
+        && data.pcDateKey is string && data.pcDateKey.size() == 10 && data.pcDateKey.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.pcTimeDisplay is string && data.pcTimeDisplay.size() <= 32
+        && (!('authUid' in data) || isValidId(data.authUid))
+        && data.createdAt is timestamp;
+    }
+
     // --- Collection Rules ---
 
     // 1. Employees collection (PII isolated to owner, active linked staff user, or admin)
@@ -737,6 +848,171 @@ service cloud.firestore {
         && incoming().updatedAt == request.time;
 
       allow delete: if isValidId(requestId) && isAdmin();
+    }
+
+    // 12. Overtime Requests (Employees submit pending requests; ONLY Admins approve/reject)
+    match /overtime_requests/{requestId} {
+      allow get: if isValidId(requestId) && (
+        isAdmin()
+        || (isVerified() && existing().employeeUid == request.auth.uid)
+        || isActiveStaffOwnerDoc(existing())
+      );
+      allow list: if isAdmin()
+        || (isVerified() && resource.data.employeeUid == request.auth.uid)
+        || (isSignedIn() && ('authUid' in resource.data) && resource.data.authUid == request.auth.uid);
+
+      allow create: if isValidId(requestId)
+        && isValidOvertimeRequest(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isAdmin()
+            && (
+              incoming().status == 'pending' || (
+                incoming().status in ['approved', 'rejected']
+                && incoming().approverUid == request.auth.uid
+                && incoming().approverEmail == request.auth.token.email
+              )
+            )
+          ) || (
+            isAuthorizedEmployeeUid(incoming().employeeUid)
+            && (isVerified() ? incoming().employeeEmail == request.auth.token.email : (('authUid' in incoming()) && incoming().authUid == request.auth.uid))
+            && incoming().status == 'pending'
+            && incoming().approvedMinutes == 0
+            && incoming().approverUid == ''
+            && incoming().approverName == ''
+            && incoming().approverEmail == ''
+            && incoming().adminNote == ''
+            && incoming().decidedAtIso == ''
+            && exists(/databases/$(database)/documents/employees/$(incoming().employeeUid))
+          )
+        );
+
+      allow update: if isValidId(requestId)
+        && isAdmin()
+        && isValidOvertimeRequest(incoming())
+        && incoming().employeeUid == existing().employeeUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().status == 'pending' || (
+            incoming().status in ['approved', 'rejected']
+            && incoming().approverUid == request.auth.uid
+            && incoming().approverEmail == request.auth.token.email
+          )
+        );
+
+      allow delete: if isValidId(requestId) && (
+        isAdmin() || (
+          isAuthorizedEmployeeUid(existing().employeeUid)
+          && existing().status == 'pending'
+        )
+      );
+    }
+
+    // 13. Time Entry & Time Correction Requests (Employees submit pending requests; ONLY Admins approve/reject)
+    match /time_correction_requests/{requestId} {
+      allow get: if isValidId(requestId) && (
+        isAdmin()
+        || (isVerified() && existing().employeeUid == request.auth.uid)
+        || isActiveStaffOwnerDoc(existing())
+      );
+      allow list: if isAdmin()
+        || (isVerified() && resource.data.employeeUid == request.auth.uid)
+        || (isSignedIn() && ('authUid' in resource.data) && resource.data.authUid == request.auth.uid);
+
+      allow create: if isValidId(requestId)
+        && isValidTimeCorrectionRequest(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          incoming().requestType == 'new_entry'
+          || (
+            incoming().targetLogId != ''
+            && exists(/databases/$(database)/documents/time_logs/$(incoming().targetLogId))
+            && get(/databases/$(database)/documents/time_logs/$(incoming().targetLogId)).data.employeeUid == incoming().employeeUid
+          )
+        )
+        && (
+          (
+            isAdmin()
+            && (
+              incoming().status == 'pending' || (
+                incoming().status in ['approved', 'rejected']
+                && incoming().approverUid == request.auth.uid
+                && incoming().approverEmail == request.auth.token.email
+              )
+            )
+          ) || (
+            isAuthorizedEmployeeUid(incoming().employeeUid)
+            && (isVerified() ? incoming().employeeEmail == request.auth.token.email : (('authUid' in incoming()) && incoming().authUid == request.auth.uid))
+            && incoming().status == 'pending'
+            && incoming().approvedTimeIn == ''
+            && incoming().approvedTimeOut == ''
+            && incoming().approvedMinutes == 0
+            && incoming().approverUid == ''
+            && incoming().approverName == ''
+            && incoming().approverEmail == ''
+            && incoming().adminNote == ''
+            && incoming().decidedAtIso == ''
+            && incoming().appliedLogId == ''
+            && exists(/databases/$(database)/documents/employees/$(incoming().employeeUid))
+          )
+        );
+
+      allow update: if isValidId(requestId)
+        && isAdmin()
+        && isValidTimeCorrectionRequest(incoming())
+        && incoming().employeeUid == existing().employeeUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().status == 'pending' || (
+            incoming().status in ['approved', 'rejected']
+            && incoming().approverUid == request.auth.uid
+            && incoming().approverEmail == request.auth.token.email
+          )
+        );
+
+      allow delete: if isValidId(requestId) && (
+        isAdmin() || (
+          isAuthorizedEmployeeUid(existing().employeeUid)
+          && existing().status == 'pending'
+        )
+      );
+    }
+
+    // 14. Activity Logs (Append-only immutable audit log; Admins read all, employees read own)
+    match /activity_logs/{activityId} {
+      allow get: if isValidId(activityId) && (
+        isAdmin()
+        || (isVerified() && existing().targetEmployeeUid == request.auth.uid)
+        || isActiveStaffOwnerDoc(existing())
+      );
+      allow list: if isAdmin()
+        || (isVerified() && resource.data.targetEmployeeUid == request.auth.uid)
+        || (isSignedIn() && ('authUid' in resource.data) && resource.data.authUid == request.auth.uid);
+
+      allow create: if isValidId(activityId)
+        && isValidActivityLog(incoming())
+        && incoming().createdAt == request.time
+        && (
+          (
+            isAdmin()
+            && incoming().actorRole == 'admin'
+            && incoming().actorUid == request.auth.uid
+          ) || (
+            incoming().actorRole == 'employee'
+            && isAuthorizedEmployeeUid(incoming().actorUid)
+            && incoming().targetEmployeeUid == incoming().actorUid
+            && (isVerified() ? true : (('authUid' in incoming()) && incoming().authUid == request.auth.uid))
+          )
+        );
+
+      allow update: if false;
+
+      allow delete: if isValidId(activityId) && isAdmin();
     }
   }
 }

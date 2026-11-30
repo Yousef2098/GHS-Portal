@@ -3,12 +3,14 @@ import { Calculator, Download, X } from 'lucide-react';
 import {
   AttendanceStatusRecord,
   EmployeeRecord,
+  OvertimeRequestRecord,
   PayslipCurrency,
   PayslipRecord,
   TimeLogRecord,
 } from '@/src/lib/blueprint';
 import {
   EmployeeSalaryRateInput,
+  OvertimeSalarySource,
   computeAttendanceSalaryRows,
   exportAttendanceAndSalaryCsv,
   formatMoney,
@@ -18,6 +20,7 @@ interface ExportAttendanceSalaryModalProps {
   employees: EmployeeRecord[];
   logs: TimeLogRecord[];
   attendanceStatuses: AttendanceStatusRecord[];
+  overtimeRequests: OvertimeRequestRecord[];
   payslips: PayslipRecord[];
   defaultStartDate: string;
   defaultEndDate: string;
@@ -30,6 +33,7 @@ export const ExportAttendanceSalaryModal: React.FC<ExportAttendanceSalaryModalPr
   employees,
   logs,
   attendanceStatuses,
+  overtimeRequests,
   payslips,
   defaultStartDate,
   defaultEndDate,
@@ -43,6 +47,7 @@ export const ExportAttendanceSalaryModal: React.FC<ExportAttendanceSalaryModalPr
   const [defaultHourlyRate, setDefaultHourlyRate] = useState<number>(0);
   const [standardDailyHours, setStandardDailyHours] = useState<number>(8);
   const [otMultiplier, setOtMultiplier] = useState<number>(1.25);
+  const [overtimeSource, setOvertimeSource] = useState<OvertimeSalarySource>('approved_only');
   const [rateByUid, setRateByUid] = useState<Record<string, EmployeeSalaryRateInput>>({});
 
   // Pre-fill each employee's latest hourly rate, allowances, and deductions from payslips if available
@@ -116,6 +121,8 @@ export const ExportAttendanceSalaryModal: React.FC<ExportAttendanceSalaryModalPr
       employees,
       logs,
       attendanceStatuses,
+      overtimeRequests,
+      overtimeSource,
       startDate: safeStart,
       endDate: safeEnd,
       nowEpochMs,
@@ -129,6 +136,8 @@ export const ExportAttendanceSalaryModal: React.FC<ExportAttendanceSalaryModalPr
     employees,
     logs,
     attendanceStatuses,
+    overtimeRequests,
+    overtimeSource,
     startDate,
     endDate,
     nowEpochMs,
@@ -262,11 +271,25 @@ export const ExportAttendanceSalaryModal: React.FC<ExportAttendanceSalaryModalPr
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-50 border border-slate-200 rounded-lg px-4 py-2.5 text-xs">
-          <div className="flex items-center gap-2 text-slate-600">
-            <Calculator className="w-3.5 h-3.5 text-[#1577C8] shrink-0" />
-            <span>
-              Edit individual hourly rates, allowances, or deductions below before downloading the CSV.
-            </span>
+          <div className="flex flex-wrap items-center gap-3 text-slate-600">
+            <div className="flex items-center gap-2">
+              <Calculator className="w-3.5 h-3.5 text-[#1577C8] shrink-0" />
+              <span>
+                Edit individual hourly rates, allowances, or deductions below before downloading the CSV.
+              </span>
+            </div>
+            <label className="inline-flex items-center gap-2 text-slate-700 font-medium">
+              <span>OT Source:</span>
+              <select
+                value={overtimeSource}
+                onChange={(e) => setOvertimeSource(e.target.value as OvertimeSalarySource)}
+                aria-label="Overtime computation source"
+                className="px-2.5 py-1 text-xs bg-white border border-slate-200 rounded-md text-slate-900 focus:outline-none focus:border-slate-900"
+              >
+                <option value="approved_only">Admin-Approved OT Only</option>
+                <option value="auto_clock">Auto (&gt; Std Daily Hrs)</option>
+              </select>
+            </label>
           </div>
           <div className="flex items-center gap-2">
             <button

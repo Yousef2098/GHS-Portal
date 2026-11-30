@@ -25,14 +25,17 @@ import {
   query,
 } from 'firebase/firestore';
 import {
+  ActivityLogRecord,
   AttendanceStatusRecord,
   BLUEPRINT_LIMITS,
   EmployeeInviteRecord,
   EmployeeRecord,
   OfficeSettingsRecord,
+  OvertimeRequestRecord,
   PasswordResetRequestRecord,
   PayslipRecord,
   StaffAccountRecord,
+  TimeCorrectionRequestRecord,
   TimeLogRecord,
 } from '@/src/lib/blueprint';
 import {
@@ -47,7 +50,7 @@ import {
   adminUpdateTimeLog,
   exportLogsToCsv,
 } from '@/src/lib/attendanceService';
-import { OperationType, db, handleFirestoreError } from '@/src/lib/firebase';
+import { OperationType, auth, db, handleFirestoreError } from '@/src/lib/firebase';
 import { formatMapsHref } from '@/src/lib/location';
 import {
   computeDurationFromDisplays,
@@ -55,14 +58,26 @@ import {
   formatLiveElapsed,
   usePcClock,
 } from '@/src/lib/pcClock';
+import { ActivityLogsView } from './ActivityLogsView';
 import { AttendanceDashboard } from './AttendanceDashboard';
-import { EmployeePortal } from './EmployeePortal';
+import { EmployeePortal, EmployeePortalTab } from './EmployeePortal';
 import { ExportAttendanceSalaryModal } from './ExportAttendanceSalaryModal';
 import { LocationMapView } from './LocationMapView';
+import { OvertimeManager } from './OvertimeManager';
 import { PayslipsManager } from './PayslipsManager';
 import { StaffAccountsManager } from './StaffAccountsManager';
+import { TimeCorrectionManager } from './TimeCorrectionManager';
 
-export type AdminViewTab = 'dashboard' | 'live' | 'logs' | 'payslips' | 'settings' | 'my_clock';
+export type AdminViewTab =
+  | 'dashboard'
+  | 'live'
+  | 'logs'
+  | 'corrections'
+  | 'overtime'
+  | 'activity'
+  | 'payslips'
+  | 'settings'
+  | 'my_clock';
 
 interface AdminPortalProps {
   adminUid: string;
@@ -86,11 +101,17 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [invites, setInvites] = useState<EmployeeInviteRecord[]>([]);
   const [attendanceStatuses, setAttendanceStatuses] = useState<AttendanceStatusRecord[]>([]);
   const [payslips, setPayslips] = useState<PayslipRecord[]>([]);
+  const [overtimeRequests, setOvertimeRequests] = useState<OvertimeRequestRecord[]>([]);
+  const [timeCorrectionRequests, setTimeCorrectionRequests] = useState<
+    TimeCorrectionRequestRecord[]
+  >([]);
+  const [activityLogs, setActivityLogs] = useState<ActivityLogRecord[]>([]);
+  const [loadingActivity, setLoadingActivity] = useState(true);
   const [staffAccounts, setStaffAccounts] = useState<StaffAccountRecord[]>([]);
   const [passwordResetRequests, setPasswordResetRequests] = useState<PasswordResetRequestRecord[]>([]);
   const [loadingEmployees, setLoadingEmployees] = useState(true);
   const [loadingLogs, setLoadingLogs] = useState(true);
-  const [adminEmployeeTab, setAdminEmployeeTab] = useState<'clock' | 'logs' | 'payslips'>('clock');
+  const [adminEmployeeTab, setAdminEmployeeTab] = useState<EmployeePortalTab>('clock');
 
   const [copiedLink, setCopiedLink] = useState(false);
   const [showExportSalaryModal, setShowExportSalaryModal] = useState(false);
@@ -334,6 +355,80 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     return () => unsubscribe();
   }, []);
 
+  // Real-time stream of ALL employee overtime requests (Admin approval queue)
+  useEffect(() => {
+    const otQuery = query(
+      collection(db, 'overtime_requests'),
+      orderBy('createdAt', 'desc'),
+      limit(300)
+    );
+    const unsubscribe = onSnapshot(
+      otQuery,
+      (snapshot) => {
+        setOvertimeRequests(
+          snapshot.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<OvertimeRequestRecord, 'id'>),
+          }))
+        );
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'overtime_requests');
+      }
+    );
+    return () => unsubscribe();
+  }, []);
+
+  // Real-time stream of ALL employee time entry & correction requests
+  useEffect(() => {
+    const tcrQuery = query(
+      collection(db, 'time_correction_requests'),
+      orderBy('createdAt', 'desc'),
+      limit(300)
+    );
+    const unsubscribe = onSnapshot(
+      tcrQuery,
+      (snapshot) => {
+        setTimeCorrectionRequests(
+          snapshot.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<TimeCorrectionRequestRecord, 'id'>),
+          }))
+        );
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'time_correction_requests');
+      }
+    );
+    return () => unsubscribe();
+  }, []);
+
+  // Real-time stream of immutable system activity logs
+  useEffect(() => {
+    const actQuery = query(
+      collection(db, 'activity_logs'),
+      orderBy('createdAt', 'desc'),
+      limit(400)
+    );
+    const unsubscribe = onSnapshot(
+      actQuery,
+      (snapshot) => {
+        setActivityLogs(
+          snapshot.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<ActivityLogRecord, 'id'>),
+          }))
+        );
+        setLoadingActivity(false);
+      },
+      (error) => {
+        setLoadingActivity(false);
+        handleFirestoreError(error, OperationType.LIST, 'activity_logs');
+      }
+    );
+    return () => unsubscribe();
+  }, []);
+
   const sharedOrigin = window.location.origin.replace('://ais-dev-', '://ais-pre-');
   const employeePortalUrl = `${sharedOrigin}/#MyShift_GHS`;
 
@@ -353,6 +448,16 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const pendingResetRequests = useMemo(
     () => passwordResetRequests.filter((r) => r.status === 'pending'),
     [passwordResetRequests]
+  );
+
+  const pendingOvertimeRequests = useMemo(
+    () => overtimeRequests.filter((r) => r.status === 'pending'),
+    [overtimeRequests]
+  );
+
+  const pendingCorrectionRequests = useMemo(
+    () => timeCorrectionRequests.filter((r) => r.status === 'pending'),
+    [timeCorrectionRequests]
   );
 
   // Live KPI metrics
@@ -696,6 +801,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             {activeTab === 'dashboard' && 'Attendance Overview Dashboard'}
             {activeTab === 'live' && 'Live Office Attendance'}
             {activeTab === 'logs' && 'Employee Time Logs'}
+            {activeTab === 'corrections' && 'Time Entry & Correction Approvals'}
+            {activeTab === 'overtime' && 'Overtime Requests & Approvals'}
+            {activeTab === 'activity' && 'System Activity Logs'}
             {activeTab === 'payslips' && 'Employee Payslips'}
             {activeTab === 'settings' && 'Staff Directory & Office Settings'}
           </h1>
@@ -795,8 +903,68 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         </div>
       )}
 
+      {pendingOvertimeRequests.length > 0 && activeTab !== 'overtime' && (
+        <div
+          role="status"
+          className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 px-4 py-3 text-xs rounded-lg border bg-sky-50 border-sky-200 text-sky-950 animate-ghs-panel"
+        >
+          <div className="flex items-center gap-2.5">
+            <Clock className="w-4 h-4 text-[#1577C8] shrink-0" />
+            <span>
+              <strong>
+                {pendingOvertimeRequests.length} pending overtime request
+                {pendingOvertimeRequests.length === 1 ? '' : 's'}
+              </strong>{' '}
+              awaiting Admin approval (
+              {pendingOvertimeRequests
+                .map((r) => r.employeeName)
+                .slice(0, 3)
+                .join(', ')}
+              {pendingOvertimeRequests.length > 3 ? '…' : ''}).
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => onChangeTab('overtime')}
+            className="px-3 py-1.5 text-xs font-semibold text-white bg-[#1577C8] hover:bg-slate-900 rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            Review Overtime
+          </button>
+        </div>
+      )}
+
+      {pendingCorrectionRequests.length > 0 && activeTab !== 'corrections' && (
+        <div
+          role="status"
+          className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 px-4 py-3 text-xs rounded-lg border bg-emerald-50 border-emerald-200 text-emerald-950 animate-ghs-panel"
+        >
+          <div className="flex items-center gap-2.5">
+            <Clock className="w-4 h-4 text-emerald-700 shrink-0" />
+            <span>
+              <strong>
+                {pendingCorrectionRequests.length} pending time entry / correction request
+                {pendingCorrectionRequests.length === 1 ? '' : 's'}
+              </strong>{' '}
+              awaiting Admin approval (
+              {pendingCorrectionRequests
+                .map((r) => r.employeeName)
+                .slice(0, 3)
+                .join(', ')}
+              {pendingCorrectionRequests.length > 3 ? '…' : ''}).
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => onChangeTab('corrections')}
+            className="px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            Review Corrections
+          </button>
+        </div>
+      )}
+
       {/* 4-Column Office KPI Strip (shown on Live, Logs, Settings) */}
-      {activeTab !== 'dashboard' && activeTab !== 'payslips' && (
+      {(activeTab === 'live' || activeTab === 'logs' || activeTab === 'settings') && (
         <section
           key={`admin-kpis-${activeTab}`}
           aria-label="Office Attendance Summary"
@@ -838,6 +1006,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             employees={employees}
             logs={logs}
             attendanceStatuses={attendanceStatuses}
+            overtimeRequests={overtimeRequests}
             payslips={payslips}
             todayDateKey={pcClock.dateKey}
             nowEpochMs={pcClock.epochMs}
@@ -1351,6 +1520,49 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         </section>
       )}
 
+      {/* VIEW 2.3: TIME ENTRY & CORRECTION APPROVALS (ADMIN ONLY) */}
+      {activeTab === 'corrections' && (
+        <div key="admin-tab-corrections" className="animate-ghs-panel">
+          <TimeCorrectionManager
+            adminUid={adminUid}
+            adminEmail={auth.currentUser?.email || adminEmployee.email}
+            adminName={adminEmployee.displayName}
+            officeSettings={officeSettings}
+            employees={employees}
+            requests={timeCorrectionRequests}
+            onNotify={setBannerMessage}
+          />
+        </div>
+      )}
+
+      {/* VIEW 2.4: OVERTIME APPROVALS (ADMIN ONLY) */}
+      {activeTab === 'overtime' && (
+        <div key="admin-tab-overtime" className="animate-ghs-panel">
+          <OvertimeManager
+            adminUid={adminUid}
+            adminEmail={auth.currentUser?.email || adminEmployee.email}
+            adminName={adminEmployee.displayName}
+            employees={employees}
+            overtimeRequests={overtimeRequests}
+            todayDateKey={pcClock.dateKey}
+            onNotify={setBannerMessage}
+          />
+        </div>
+      )}
+
+      {/* VIEW 2.45: SYSTEM ACTIVITY LOGS */}
+      {activeTab === 'activity' && (
+        <div key="admin-tab-activity" className="animate-ghs-panel">
+          <ActivityLogsView
+            logs={activityLogs}
+            loading={loadingActivity}
+            isAdminView={true}
+            title="Portal Activity Logs"
+            subtitle="Complete audit trail of all Admin and Employee actions across attendance, corrections, overtime, payroll, and accounts"
+          />
+        </div>
+      )}
+
       {/* VIEW 2.5: EMPLOYEE PAYSLIPS */}
       {activeTab === 'payslips' && (
         <div key="admin-tab-payslips" className="animate-ghs-panel">
@@ -1359,6 +1571,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             employees={employees}
             logs={logs}
             attendanceStatuses={attendanceStatuses}
+            overtimeRequests={overtimeRequests}
             payslips={payslips}
             todayDateKey={pcClock.dateKey}
             nowEpochMs={pcClock.epochMs}
@@ -2152,6 +2365,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           employees={employees}
           logs={logs}
           attendanceStatuses={attendanceStatuses}
+          overtimeRequests={overtimeRequests}
           payslips={payslips}
           defaultStartDate={logDateFilter || `${pcClock.dateKey.slice(0, 8)}01`}
           defaultEndDate={logDateFilter || pcClock.dateKey}

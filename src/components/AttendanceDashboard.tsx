@@ -17,6 +17,7 @@ import {
   AttendanceStatusRecord,
   BLUEPRINT_LIMITS,
   EmployeeRecord,
+  OvertimeRequestRecord,
   PayslipRecord,
   TimeLogRecord,
 } from '@/src/lib/blueprint';
@@ -37,6 +38,7 @@ interface AttendanceDashboardProps {
   employees: EmployeeRecord[];
   logs: TimeLogRecord[];
   attendanceStatuses: AttendanceStatusRecord[];
+  overtimeRequests: OvertimeRequestRecord[];
   payslips: PayslipRecord[];
   todayDateKey: string;
   nowEpochMs: number;
@@ -82,6 +84,7 @@ export const AttendanceDashboard: React.FC<AttendanceDashboardProps> = ({
   employees,
   logs,
   attendanceStatuses,
+  overtimeRequests,
   payslips,
   todayDateKey,
   nowEpochMs,
@@ -1068,6 +1071,7 @@ export const AttendanceDashboard: React.FC<AttendanceDashboardProps> = ({
           employees={employees}
           logs={logs}
           attendanceStatuses={attendanceStatuses}
+          overtimeRequests={overtimeRequests}
           payslips={payslips}
           defaultStartDate={`${selectedDate.slice(0, 8)}01`}
           defaultEndDate={selectedDate}

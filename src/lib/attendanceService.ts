@@ -20,6 +20,9 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import {
+  ActivityActorRole,
+  ActivityCategory,
+  ActivityLogRecord,
   AttendanceOverrideStatus,
   AttendanceStatusRecord,
   AuthLinkRecord,
@@ -29,12 +32,15 @@ import {
   EmployeeInviteRecord,
   EmployeeRecord,
   OfficeSettingsRecord,
+  OvertimeRequestRecord,
   PayslipCurrency,
   PayslipRecord,
   PayslipStatus,
   StaffAccountRecord,
   StaffAccountStatus,
   StaffLoginLookupRecord,
+  TimeCorrectionRequestRecord,
+  TimeCorrectionType,
   TimeLogRecord,
   clampString,
   normalizeShiftStart,
@@ -47,7 +53,14 @@ import {
   handleFirestoreError,
 } from './firebase';
 import { CapturedLocation } from './location';
-import { computePunctuality, getPcClockSnapshot } from './pcClock';
+import {
+  buildEpochMsForDateAnd24h,
+  computeMinutesBetween24h,
+  computePunctuality,
+  computePunctualityFrom24h,
+  format24hToPcDisplay,
+  getPcClockSnapshot,
+} from './pcClock';
 
 function generateSafeId(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 10);
@@ -60,6 +73,111 @@ let activeLocalRegistrationPromise: Promise<void> | null = null;
 async function waitForActiveLocalRegistration(): Promise<void> {
   if (activeLocalRegistrationPromise) {
     await activeLocalRegistrationPromise.catch(() => {});
+  }
+}
+
+interface ActivityLogPayload {
+  actorUid: string;
+  actorName: string;
+  actorEmail: string;
+  actorRole: ActivityActorRole;
+  action: string;
+  category: ActivityCategory;
+  targetEmployeeUid: string;
+  targetLabel: string;
+  details: string;
+  authUid?: string;
+}
+
+function buildActivityLogDocData(payload: ActivityLogPayload) {
+  const pc = getPcClockSnapshot();
+  return {
+    actorUid: payload.actorUid,
+    actorName: clampString(payload.actorName, BLUEPRINT_LIMITS.DISPLAY_NAME_MAX, 'User'),
+    actorEmail: clampString(payload.actorEmail, BLUEPRINT_LIMITS.EMAIL_MAX, ''),
+    actorRole: payload.actorRole,
+    action: clampString(payload.action, 60, 'Action'),
+    category: payload.category,
+    targetEmployeeUid: payload.targetEmployeeUid,
+    targetLabel: clampString(payload.targetLabel, 150, ''),
+    details: clampString(payload.details, BLUEPRINT_LIMITS.NOTES_MAX, 'Portal activity'),
+    pcDateKey: pc.dateKey,
+    pcTimeDisplay: pc.timeDisplay,
+    ...(payload.authUid ? { authUid: payload.authUid } : {}),
+    createdAt: serverTimestamp(),
+  };
+}
+
+function queueActivityLogInBatch(
+  batch: ReturnType<typeof writeBatch>,
+  payload: ActivityLogPayload
+): void {
+  const activityId = generateSafeId('act');
+  batch.set(doc(db, 'activity_logs', activityId), buildActivityLogDocData(payload));
+}
+
+async function recordAdminActivity(params: {
+  action: string;
+  category: ActivityCategory;
+  targetEmployeeUid?: string;
+  targetLabel: string;
+  details: string;
+  adminUid?: string;
+}): Promise<void> {
+  const currentUser = auth.currentUser;
+  const actorUid = currentUser?.uid || params.adminUid;
+  if (!actorUid || !currentUser?.emailVerified) return;
+  try {
+    const activityId = generateSafeId('act');
+    await setDoc(
+      doc(db, 'activity_logs', activityId),
+      buildActivityLogDocData({
+        actorUid,
+        actorName: currentUser.displayName || currentUser.email || 'Administrator',
+        actorEmail: (currentUser.email || '').toLowerCase(),
+        actorRole: 'admin',
+        action: params.action,
+        category: params.category,
+        targetEmployeeUid: params.targetEmployeeUid || '',
+        targetLabel: params.targetLabel,
+        details: params.details,
+      })
+    );
+  } catch {
+    // Non-blocking audit log write
+  }
+}
+
+async function recordEmployeeActivity(
+  employee: EmployeeRecord,
+  params: {
+    action: string;
+    category: ActivityCategory;
+    details: string;
+  }
+): Promise<void> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) return;
+  const resolvedAuthUid = employee.authUid || (!currentUser.emailVerified ? currentUser.uid : undefined);
+  try {
+    const activityId = generateSafeId('act');
+    await setDoc(
+      doc(db, 'activity_logs', activityId),
+      buildActivityLogDocData({
+        actorUid: employee.uid,
+        actorName: employee.displayName,
+        actorEmail: employee.email,
+        actorRole: 'employee',
+        action: params.action,
+        category: params.category,
+        targetEmployeeUid: employee.uid,
+        targetLabel: `${employee.displayName} (${employee.employeeCode})`,
+        details: params.details,
+        authUid: resolvedAuthUid,
+      })
+    );
+  } catch {
+    // Non-blocking audit log write
   }
 }
 
@@ -269,6 +387,35 @@ export async function updateEmployeeProfile(
       nameConfirmed: true,
       updatedAt: serverTimestamp(),
     });
+    const currentUser = auth.currentUser;
+    if (currentUser) {
+      void recordEmployeeActivity(
+        {
+          uid,
+          displayName: cleanName,
+          email: currentUser.email || 'staff@myshift-ghs.local',
+          employeeCode: cleanCode,
+          department: cleanDept,
+          jobTitle: '',
+          shiftStart: cleanShift,
+          currentStatus: 'clocked_out',
+          activeLogId: '',
+          lastClockInPcIso: '',
+          lastClockInPcDisplay: '',
+          lastClockOutPcIso: '',
+          lastClockOutPcDisplay: '',
+          lastPcTimezone: '',
+          authUid: !currentUser.emailVerified ? currentUser.uid : undefined,
+          createdAt: null,
+          updatedAt: null,
+        },
+        {
+          action: 'Updated Profile',
+          category: 'account',
+          details: `Updated profile details (${cleanName} · ${cleanCode} · ${cleanDept} · Shift ${cleanShift}).`,
+        }
+      );
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -350,6 +497,11 @@ export async function clockInEmployee(
 
   try {
     await batch.commit();
+    void recordEmployeeActivity(employee, {
+      action: 'Time In',
+      category: 'attendance',
+      details: `Timed in at ${pc.timeDisplay} (${punctuality === 'late' ? 'Late' : 'On Time'}) from ${locLabel || 'office PC'}.`,
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `time_logs/${logId}`);
   }
@@ -415,6 +567,11 @@ export async function clockOutEmployee(
 
   try {
     await batch.commit();
+    void recordEmployeeActivity(employee, {
+      action: 'Time Out',
+      category: 'attendance',
+      details: `Timed out at ${pc.timeDisplay} after ${durationMinutes} mins (${pc.dateKey}).`,
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `time_logs/${activeLog.id}`);
   }
@@ -439,6 +596,13 @@ export async function adminUpdateEmployeeProfile(
       jobTitle: clampString(updates.jobTitle, BLUEPRINT_LIMITS.JOB_TITLE_MAX, 'Team Member'),
       shiftStart: normalizeShiftStart(updates.shiftStart, '09:00'),
       updatedAt: serverTimestamp(),
+    });
+    void recordAdminActivity({
+      action: 'Updated Employee Profile',
+      category: 'account',
+      targetEmployeeUid: uid,
+      targetLabel: `${updates.displayName} (${updates.employeeCode})`,
+      details: `Updated employee details (${updates.department}, ${updates.jobTitle}, Shift ${updates.shiftStart}).`,
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
@@ -484,6 +648,13 @@ export async function adminForceClockOut(
 
   try {
     await batch.commit();
+    void recordAdminActivity({
+      action: 'Force Clock Out',
+      category: 'attendance',
+      targetEmployeeUid: employee.uid,
+      targetLabel: `${employee.displayName} (${employee.employeeCode})`,
+      details: `Admin forced clock-out at ${pc.timeDisplay} (${pc.dateKey}).`,
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `employees/${employee.uid}`);
   }
@@ -602,6 +773,13 @@ export async function adminUpdateTimeLog(
 
   try {
     await batch.commit();
+    void recordAdminActivity({
+      action: 'Edited Time Log',
+      category: 'attendance',
+      targetEmployeeUid: log.employeeUid,
+      targetLabel: `${log.employeeName} (${log.employeeCode})`,
+      details: `Updated ${safeDateKey} entry: ${updates.pcTimeInDisplay} - ${cleanOut || 'Active'} (${updates.punctuality}).`,
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `time_logs/${log.id}`);
   }
@@ -668,18 +846,38 @@ export async function adminCreateTimeLog(
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
+    void recordAdminActivity({
+      action: 'Added Manual Time Entry',
+      category: 'attendance',
+      targetEmployeeUid: employee.uid,
+      targetLabel: `${employee.displayName} (${employee.employeeCode})`,
+      details: `Added ${payload.pcDateKey.trim()} shift (${cleanIn} - ${cleanOut || 'Open'}, ${Math.round(payload.durationMinutes)} mins).`,
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
 }
 
-export async function employeeUpdateTimeLogNote(logId: string, notes: string): Promise<void> {
+export async function employeeUpdateTimeLogNote(
+  logId: string,
+  notes: string,
+  employee?: EmployeeRecord,
+  dateKey?: string
+): Promise<void> {
   const path = `time_logs/${logId}`;
+  const cleanNotes = clampString(notes, BLUEPRINT_LIMITS.NOTES_MAX, '');
   try {
     await updateDoc(doc(db, 'time_logs', logId), {
-      notes: clampString(notes, BLUEPRINT_LIMITS.NOTES_MAX, ''),
+      notes: cleanNotes,
       updatedAt: serverTimestamp(),
     });
+    if (employee) {
+      void recordEmployeeActivity(employee, {
+        action: 'Updated Shift Note',
+        category: 'attendance',
+        details: `Updated shift note for ${dateKey || 'shift'}: ${cleanNotes || '(cleared)'}.`,
+      });
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -702,6 +900,13 @@ export async function adminDeleteTimeLog(
 
   try {
     await batch.commit();
+    void recordAdminActivity({
+      action: 'Deleted Time Log',
+      category: 'attendance',
+      targetEmployeeUid: log.employeeUid,
+      targetLabel: `${log.employeeName} (${log.employeeCode})`,
+      details: `Removed ${log.pcDateKey} shift log (${log.pcTimeInDisplay} - ${log.pcTimeOutDisplay || 'Active'}).`,
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `time_logs/${log.id}`);
   }
@@ -738,6 +943,13 @@ export async function adminDeleteEmployeeDayAttendance(
 
   try {
     await batch.commit();
+    void recordAdminActivity({
+      action: 'Deleted Day Attendance',
+      category: 'attendance',
+      targetEmployeeUid: employee.uid,
+      targetLabel: `${employee.displayName} (${employee.employeeCode})`,
+      details: `Deleted ${dayLogs.length} shift log(s)${hasOverride ? ' and status override' : ''} for ${dateKey}.`,
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `attendance/${dateKey}/${employee.uid}`);
   }
@@ -785,6 +997,14 @@ export async function adminDeleteAllEmployeeAttendance(
       updatedAt: serverTimestamp(),
     });
 
+    void recordAdminActivity({
+      action: 'Cleared Employee Attendance',
+      category: 'attendance',
+      targetEmployeeUid: employee.uid,
+      targetLabel: `${employee.displayName} (${employee.employeeCode})`,
+      details: `Cleared ${refsToDelete.length} attendance record(s) for ${employee.displayName}.`,
+    });
+
     return refsToDelete.length;
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `time_logs/employee/${employee.uid}`);
@@ -795,18 +1015,34 @@ export async function adminDeleteEmployeeAndAttendance(
   employee: EmployeeRecord
 ): Promise<void> {
   try {
-    const [logsSnap, statusesSnap, payslipsSnap] = await Promise.all([
-      getDocs(query(collection(db, 'time_logs'), where('employeeUid', '==', employee.uid))),
-      getDocs(
-        query(collection(db, 'attendance_statuses'), where('employeeUid', '==', employee.uid))
-      ),
-      getDocs(query(collection(db, 'payslips'), where('employeeUid', '==', employee.uid))),
-    ]);
+    const [logsSnap, statusesSnap, payslipsSnap, overtimeSnap, correctionsSnap, activitySnap] =
+      await Promise.all([
+        getDocs(query(collection(db, 'time_logs'), where('employeeUid', '==', employee.uid))),
+        getDocs(
+          query(collection(db, 'attendance_statuses'), where('employeeUid', '==', employee.uid))
+        ),
+        getDocs(query(collection(db, 'payslips'), where('employeeUid', '==', employee.uid))),
+        getDocs(
+          query(collection(db, 'overtime_requests'), where('employeeUid', '==', employee.uid))
+        ),
+        getDocs(
+          query(
+            collection(db, 'time_correction_requests'),
+            where('employeeUid', '==', employee.uid)
+          )
+        ),
+        getDocs(
+          query(collection(db, 'activity_logs'), where('targetEmployeeUid', '==', employee.uid))
+        ),
+      ]);
 
     const refsToDelete: DocumentReference[] = [
       ...logsSnap.docs.map((d) => d.ref),
       ...statusesSnap.docs.map((d) => d.ref),
       ...payslipsSnap.docs.map((d) => d.ref),
+      ...overtimeSnap.docs.map((d) => d.ref),
+      ...correctionsSnap.docs.map((d) => d.ref),
+      ...activitySnap.docs.map((d) => d.ref),
       doc(db, 'employees', employee.uid),
     ];
 
@@ -819,6 +1055,13 @@ export async function adminDeleteEmployeeAndAttendance(
     }
 
     await commitDeletesInChunks(refsToDelete);
+    void recordAdminActivity({
+      action: 'Deleted Employee Record',
+      category: 'account',
+      targetEmployeeUid: '',
+      targetLabel: `${employee.displayName} (${employee.employeeCode})`,
+      details: `Removed employee profile and all related records for ${employee.displayName}.`,
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `employees/${employee.uid}`);
   }
@@ -843,6 +1086,13 @@ export async function adminSaveOfficeSettings(
       ),
       updatedBy: adminUid,
       updatedAt: serverTimestamp(),
+    });
+    void recordAdminActivity({
+      adminUid,
+      action: 'Updated Office Settings',
+      category: 'settings',
+      targetLabel: settings.officeName,
+      details: `Office: ${settings.officeName}, Shift Start: ${settings.defaultShiftStart}, Grace: ${Math.round(settings.graceMinutes)}m.`,
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -968,6 +1218,14 @@ export async function adminSetAttendanceStatus(
       updatedAt: serverTimestamp(),
     };
     await setDoc(statusRef, data);
+    void recordAdminActivity({
+      adminUid,
+      action: `Marked ${payload.status === 'leave' ? 'On Leave' : 'Absent'}`,
+      category: 'attendance',
+      targetEmployeeUid: payload.employee.uid,
+      targetLabel: `${payload.employee.displayName} (${payload.employee.employeeCode})`,
+      details: `${payload.dateKey}: ${payload.status.toUpperCase()}${payload.reason ? ` (${payload.reason})` : ''}.`,
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -981,6 +1239,13 @@ export async function adminClearAttendanceStatus(
   const path = `attendance_statuses/${statusId}`;
   try {
     await deleteDoc(doc(db, 'attendance_statuses', statusId));
+    void recordAdminActivity({
+      action: 'Cleared Attendance Status',
+      category: 'attendance',
+      targetEmployeeUid: employeeUid,
+      targetLabel: employeeUid,
+      details: `Cleared Absent/Leave override for ${dateKey}.`,
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -1084,10 +1349,14 @@ function round2(n: number): number {
   return Math.round((Number.isFinite(n) ? n : 0) * 100) / 100;
 }
 
+export type OvertimeSalarySource = 'approved_only' | 'auto_clock';
+
 export function computeAttendanceSalaryRows(params: {
   employees: EmployeeRecord[];
   logs: TimeLogRecord[];
   attendanceStatuses: AttendanceStatusRecord[];
+  overtimeRequests?: OvertimeRequestRecord[];
+  overtimeSource?: OvertimeSalarySource;
   startDate: string;
   endDate: string;
   nowEpochMs: number;
@@ -1101,6 +1370,8 @@ export function computeAttendanceSalaryRows(params: {
     employees,
     logs,
     attendanceStatuses,
+    overtimeRequests = [],
+    overtimeSource = 'auto_clock',
     startDate,
     endDate,
     nowEpochMs,
@@ -1149,17 +1420,32 @@ export function computeAttendanceSalaryRows(params: {
 
     let totalMinutes = 0;
     let regularMinutes = 0;
-    let overtimeMinutes = 0;
+    let clockOvertimeMinutes = 0;
 
     for (const dayMins of dayMinutesMap.values()) {
       totalMinutes += dayMins;
       if (safeStandardDailyMins > 0) {
         regularMinutes += Math.min(dayMins, safeStandardDailyMins);
-        overtimeMinutes += Math.max(0, dayMins - safeStandardDailyMins);
+        clockOvertimeMinutes += Math.max(0, dayMins - safeStandardDailyMins);
       } else {
         regularMinutes += dayMins;
       }
     }
+
+    let approvedOvertimeMinutes = 0;
+    for (const ot of overtimeRequests) {
+      if (
+        ot.employeeUid === emp.uid &&
+        ot.status === 'approved' &&
+        ot.dateKey >= startDate &&
+        ot.dateKey <= endDate
+      ) {
+        approvedOvertimeMinutes += Math.max(0, ot.approvedMinutes);
+      }
+    }
+
+    const overtimeMinutes =
+      overtimeSource === 'approved_only' ? approvedOvertimeMinutes : clockOvertimeMinutes;
 
     const totalHours = round2(totalMinutes / 60);
     const regularHours = round2(regularMinutes / 60);
@@ -1437,6 +1723,14 @@ export async function adminCreatePayslip(
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
+    void recordAdminActivity({
+      adminUid,
+      action: payload.status === 'issued' ? 'Issued Payslip' : 'Created Draft Payslip',
+      category: 'payroll',
+      targetEmployeeUid: employee.uid,
+      targetLabel: `${employee.displayName} (${employee.employeeCode})`,
+      details: `${payload.payPeriodLabel} (${payload.payPeriodStart}–${payload.payPeriodEnd}): Net ${formatMoney(netPay, payload.currency)}.`,
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
@@ -1474,6 +1768,13 @@ export async function adminUpdatePayslip(
       notes: clampString(payload.notes, BLUEPRINT_LIMITS.NOTES_MAX, ''),
       updatedAt: serverTimestamp(),
     });
+    void recordAdminActivity({
+      action: 'Updated Payslip',
+      category: 'payroll',
+      targetEmployeeUid: payslip.employeeUid,
+      targetLabel: `${payslip.employeeName} (${payslip.employeeCode})`,
+      details: `Updated ${payload.payPeriodLabel} (${payload.status}): Net ${formatMoney(netPay, payload.currency)}.`,
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -1483,6 +1784,12 @@ export async function adminDeletePayslip(payslipId: string): Promise<void> {
   const path = `payslips/${payslipId}`;
   try {
     await deleteDoc(doc(db, 'payslips', payslipId));
+    void recordAdminActivity({
+      action: 'Deleted Payslip',
+      category: 'payroll',
+      targetLabel: payslipId,
+      details: `Deleted payslip record ${payslipId}.`,
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -1759,6 +2066,14 @@ export async function adminCreateStaffAccount(
 
   try {
     await batch.commit();
+    void recordAdminActivity({
+      adminUid,
+      action: 'Created Staff Account',
+      category: 'account',
+      targetEmployeeUid: newAuthUid,
+      targetLabel: `${cleanName} (@${username})`,
+      details: `Provisioned non-Gmail staff login @${username} (${cleanCode} · ${cleanDept}).`,
+    });
     return {
       username,
       displayName: cleanName,
@@ -1930,6 +2245,34 @@ export async function selfRegisterLocalStaffAccount(payload: {
 
     try {
       await batch.commit();
+      void recordEmployeeActivity(
+        {
+          uid: newAuthUid,
+          authUid: newAuthUid,
+          username,
+          accountType: 'staff',
+          displayName,
+          email: authEmail,
+          employeeCode,
+          department: cleanDept,
+          jobTitle: cleanTitle,
+          shiftStart,
+          currentStatus: 'clocked_out',
+          activeLogId: '',
+          lastClockInPcIso: '',
+          lastClockInPcDisplay: '',
+          lastClockOutPcIso: '',
+          lastClockOutPcDisplay: '',
+          lastPcTimezone: '',
+          createdAt: null,
+          updatedAt: null,
+        },
+        {
+          action: 'Registered Local Account',
+          category: 'account',
+          details: `Created self-service local staff account @${username} (${displayName} · ${cleanDept}).`,
+        }
+      );
       return {
         username,
         displayName,
@@ -2031,12 +2374,28 @@ export async function adminResetStaffPassword(
   }
 
   try {
-    const [logsSnap, statusesSnap, payslipsSnap, pendingReqsSnap] = await Promise.all([
+    const [
+      logsSnap,
+      statusesSnap,
+      payslipsSnap,
+      overtimeSnap,
+      correctionsSnap,
+      pendingReqsSnap,
+    ] = await Promise.all([
       getDocs(query(collection(db, 'time_logs'), where('employeeUid', '==', account.employeeUid))),
       getDocs(
         query(collection(db, 'attendance_statuses'), where('employeeUid', '==', account.employeeUid))
       ),
       getDocs(query(collection(db, 'payslips'), where('employeeUid', '==', account.employeeUid))),
+      getDocs(
+        query(collection(db, 'overtime_requests'), where('employeeUid', '==', account.employeeUid))
+      ),
+      getDocs(
+        query(
+          collection(db, 'time_correction_requests'),
+          where('employeeUid', '==', account.employeeUid)
+        )
+      ),
       getDocs(
         query(
           collection(db, 'password_reset_requests'),
@@ -2118,6 +2477,20 @@ export async function adminResetStaffPassword(
         data: { authUid: nextAuthUid, updatedAt: serverTimestamp() },
       });
     }
+    for (const d of overtimeSnap.docs) {
+      mutations.push({
+        type: 'update',
+        ref: d.ref,
+        data: { authUid: nextAuthUid, updatedAt: serverTimestamp() },
+      });
+    }
+    for (const d of correctionsSnap.docs) {
+      mutations.push({
+        type: 'update',
+        ref: d.ref,
+        data: { authUid: nextAuthUid, updatedAt: serverTimestamp() },
+      });
+    }
 
     const noteText = clampString(
       payload.adminNote || 'Password reset by Admin and ready to share with employee.',
@@ -2152,6 +2525,14 @@ export async function adminResetStaffPassword(
     }
 
     await commitMutationsInChunks(mutations);
+    void recordAdminActivity({
+      adminUid,
+      action: 'Reset Staff Password',
+      category: 'account',
+      targetEmployeeUid: account.employeeUid,
+      targetLabel: `${account.displayName} (@${username})`,
+      details: `Issued new password credential (v${nextVersion}) for @${username}.`,
+    });
     return {
       username,
       displayName: account.displayName,
@@ -2176,13 +2557,26 @@ export async function adminSetStaffAccountStatus(
   const nextDocAuthUid = nextStatus === 'active' ? account.authUid : 'DISABLED';
 
   try {
-    const [logsSnap, statusesSnap, payslipsSnap] = await Promise.all([
-      getDocs(query(collection(db, 'time_logs'), where('employeeUid', '==', account.employeeUid))),
-      getDocs(
-        query(collection(db, 'attendance_statuses'), where('employeeUid', '==', account.employeeUid))
-      ),
-      getDocs(query(collection(db, 'payslips'), where('employeeUid', '==', account.employeeUid))),
-    ]);
+    const [logsSnap, statusesSnap, payslipsSnap, overtimeSnap, correctionsSnap] =
+      await Promise.all([
+        getDocs(query(collection(db, 'time_logs'), where('employeeUid', '==', account.employeeUid))),
+        getDocs(
+          query(
+            collection(db, 'attendance_statuses'),
+            where('employeeUid', '==', account.employeeUid)
+          )
+        ),
+        getDocs(query(collection(db, 'payslips'), where('employeeUid', '==', account.employeeUid))),
+        getDocs(
+          query(collection(db, 'overtime_requests'), where('employeeUid', '==', account.employeeUid))
+        ),
+        getDocs(
+          query(
+            collection(db, 'time_correction_requests'),
+            where('employeeUid', '==', account.employeeUid)
+          )
+        ),
+      ]);
 
     const mutations: BatchMutation[] = [
       {
@@ -2228,8 +2622,29 @@ export async function adminSetStaffAccountStatus(
         data: { authUid: nextDocAuthUid, updatedAt: serverTimestamp() },
       });
     }
+    for (const d of overtimeSnap.docs) {
+      mutations.push({
+        type: 'update',
+        ref: d.ref,
+        data: { authUid: nextDocAuthUid, updatedAt: serverTimestamp() },
+      });
+    }
+    for (const d of correctionsSnap.docs) {
+      mutations.push({
+        type: 'update',
+        ref: d.ref,
+        data: { authUid: nextDocAuthUid, updatedAt: serverTimestamp() },
+      });
+    }
 
     await commitMutationsInChunks(mutations);
+    void recordAdminActivity({
+      action: nextStatus === 'active' ? 'Enabled Staff Account' : 'Disabled Staff Account',
+      category: 'account',
+      targetEmployeeUid: account.employeeUid,
+      targetLabel: `${account.displayName} (@${cleanUsername})`,
+      details: `Set staff account @${cleanUsername} status to ${nextStatus}.`,
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `staff_accounts/${cleanUsername}`);
   }
@@ -2248,7 +2663,681 @@ export async function adminDismissPasswordResetRequest(
       resolvedBy: adminUid,
       updatedAt: serverTimestamp(),
     });
+    void recordAdminActivity({
+      adminUid,
+      action: 'Dismissed Password Reset',
+      category: 'account',
+      targetLabel: requestId,
+      details: `Dismissed password reset request (${adminNote}).`,
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
+}
+
+// --- Overtime Requests (Admin-Only Approval) ---
+
+export function computeOvertimeMinutesBetween(startTime: string, endTime: string): number {
+  if (
+    !BLUEPRINT_LIMITS.SHIFT_START_PATTERN.test(startTime.trim()) ||
+    !BLUEPRINT_LIMITS.SHIFT_START_PATTERN.test(endTime.trim())
+  ) {
+    return 0;
+  }
+  const [sh, sm] = startTime.trim().split(':').map(Number);
+  const [eh, em] = endTime.trim().split(':').map(Number);
+  let diff = eh * 60 + em - (sh * 60 + sm);
+  if (diff <= 0) {
+    diff += 24 * 60;
+  }
+  return Math.min(BLUEPRINT_LIMITS.OVERTIME_MINUTES_MAX, Math.max(0, diff));
+}
+
+export async function employeeSubmitOvertimeRequest(
+  employee: EmployeeRecord,
+  payload: {
+    dateKey: string;
+    startTime: string;
+    endTime: string;
+    reason: string;
+  }
+): Promise<void> {
+  const dateKey = payload.dateKey.trim();
+  if (!BLUEPRINT_LIMITS.DATE_KEY_PATTERN.test(dateKey)) {
+    throw new Error('Please choose a valid overtime date (YYYY-MM-DD).');
+  }
+  const startTime = normalizeShiftStart(payload.startTime, '');
+  const endTime = normalizeShiftStart(payload.endTime, '');
+  if (!startTime || !endTime) {
+    throw new Error('Please enter valid Start and End times.');
+  }
+  const requestedMinutes = computeOvertimeMinutesBetween(startTime, endTime);
+  if (requestedMinutes < 1 || requestedMinutes > BLUEPRINT_LIMITS.OVERTIME_MINUTES_MAX) {
+    throw new Error('Overtime duration must be between 1 minute and 12 hours (720 minutes).');
+  }
+  const reason = clampString(payload.reason, BLUEPRINT_LIMITS.NOTES_MAX, '');
+  if (!reason) {
+    throw new Error('Please provide a reason or task summary for your overtime request.');
+  }
+
+  const requestId = generateSafeId('ot');
+  const path = `overtime_requests/${requestId}`;
+  const currentUser = auth.currentUser;
+  const resolvedEmail =
+    currentUser?.emailVerified && currentUser.email
+      ? currentUser.email
+      : clampString(employee.email, BLUEPRINT_LIMITS.EMAIL_MAX, 'employee@office.local');
+
+  try {
+    await setDoc(doc(db, 'overtime_requests', requestId), {
+      employeeUid: employee.uid,
+      employeeName: clampString(employee.displayName, BLUEPRINT_LIMITS.DISPLAY_NAME_MAX, 'Employee'),
+      employeeEmail: resolvedEmail,
+      employeeCode: clampString(employee.employeeCode, BLUEPRINT_LIMITS.EMPLOYEE_CODE_MAX, 'EMP'),
+      department: clampString(employee.department, BLUEPRINT_LIMITS.DEPARTMENT_MAX, 'General Staff'),
+      dateKey,
+      startTime,
+      endTime,
+      requestedMinutes,
+      approvedMinutes: 0,
+      reason,
+      status: 'pending',
+      approverUid: '',
+      approverName: '',
+      approverEmail: '',
+      adminNote: '',
+      decidedAtIso: '',
+      ...(employee.authUid ? { authUid: employee.authUid } : {}),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    void recordEmployeeActivity(employee, {
+      action: 'Submitted Overtime Request',
+      category: 'overtime',
+      details: `${dateKey} (${startTime}–${endTime}, ${requestedMinutes}m): ${reason}`,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function employeeCancelOvertimeRequest(
+  requestId: string,
+  employee?: EmployeeRecord,
+  summary?: string
+): Promise<void> {
+  const path = `overtime_requests/${requestId}`;
+  try {
+    await deleteDoc(doc(db, 'overtime_requests', requestId));
+    if (employee) {
+      void recordEmployeeActivity(employee, {
+        action: 'Cancelled Overtime Request',
+        category: 'overtime',
+        details: summary || `Cancelled pending overtime request (${requestId}).`,
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function adminCreateApprovedOvertime(
+  adminUid: string,
+  adminEmail: string,
+  adminName: string,
+  employee: EmployeeRecord,
+  payload: {
+    dateKey: string;
+    startTime: string;
+    endTime: string;
+    approvedMinutes: number;
+    reason: string;
+    adminNote?: string;
+  }
+): Promise<void> {
+  const dateKey = payload.dateKey.trim();
+  if (!BLUEPRINT_LIMITS.DATE_KEY_PATTERN.test(dateKey)) {
+    throw new Error('Please select a valid date (YYYY-MM-DD).');
+  }
+  const startTime = normalizeShiftStart(payload.startTime, '17:00');
+  const endTime = normalizeShiftStart(payload.endTime, '19:00');
+  const computed = computeOvertimeMinutesBetween(startTime, endTime);
+  const safeApprovedMinutes = Math.min(
+    BLUEPRINT_LIMITS.OVERTIME_MINUTES_MAX,
+    Math.max(1, Math.round(payload.approvedMinutes || computed || 60))
+  );
+  const reason = clampString(payload.reason, BLUEPRINT_LIMITS.NOTES_MAX, 'Admin-authorized overtime');
+  const requestId = generateSafeId('ot');
+  const path = `overtime_requests/${requestId}`;
+  const resolvedAdminEmail = clampString(
+    (auth.currentUser?.email || adminEmail).toLowerCase(),
+    BLUEPRINT_LIMITS.EMAIL_MAX,
+    ''
+  );
+
+  try {
+    await setDoc(doc(db, 'overtime_requests', requestId), {
+      employeeUid: employee.uid,
+      employeeName: clampString(employee.displayName, BLUEPRINT_LIMITS.DISPLAY_NAME_MAX, 'Employee'),
+      employeeEmail: clampString(employee.email, BLUEPRINT_LIMITS.EMAIL_MAX, 'employee@office.local'),
+      employeeCode: clampString(employee.employeeCode, BLUEPRINT_LIMITS.EMPLOYEE_CODE_MAX, 'EMP'),
+      department: clampString(employee.department, BLUEPRINT_LIMITS.DEPARTMENT_MAX, 'General Staff'),
+      dateKey,
+      startTime,
+      endTime,
+      requestedMinutes: safeApprovedMinutes,
+      approvedMinutes: safeApprovedMinutes,
+      reason,
+      status: 'approved',
+      approverUid: adminUid,
+      approverName: clampString(adminName, BLUEPRINT_LIMITS.DISPLAY_NAME_MAX, 'Administrator'),
+      approverEmail: resolvedAdminEmail,
+      adminNote: clampString(
+        payload.adminNote || 'Approved directly by Admin',
+        BLUEPRINT_LIMITS.NOTES_MAX,
+        'Approved by Admin'
+      ),
+      decidedAtIso: new Date().toISOString().slice(0, BLUEPRINT_LIMITS.PC_ISO_MAX),
+      ...(employee.authUid ? { authUid: employee.authUid } : {}),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    void recordAdminActivity({
+      adminUid,
+      action: 'Logged Approved Overtime',
+      category: 'overtime',
+      targetEmployeeUid: employee.uid,
+      targetLabel: `${employee.displayName} (${employee.employeeCode})`,
+      details: `${dateKey} (${startTime}–${endTime}, ${safeApprovedMinutes}m approved): ${reason}`,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function adminDecideOvertimeRequest(
+  adminUid: string,
+  adminEmail: string,
+  adminName: string,
+  request: OvertimeRequestRecord,
+  decision: 'approved' | 'rejected',
+  payload: {
+    approvedMinutes?: number;
+    adminNote?: string;
+  }
+): Promise<void> {
+  const safeApprovedMinutes =
+    decision === 'approved'
+      ? Math.min(
+          BLUEPRINT_LIMITS.OVERTIME_MINUTES_MAX,
+          Math.max(1, Math.round(payload.approvedMinutes ?? request.requestedMinutes))
+        )
+      : 0;
+  const resolvedAdminEmail = clampString(
+    (auth.currentUser?.email || adminEmail).toLowerCase(),
+    BLUEPRINT_LIMITS.EMAIL_MAX,
+    ''
+  );
+
+  const path = `overtime_requests/${request.id}`;
+  try {
+    await updateDoc(doc(db, 'overtime_requests', request.id), {
+      status: decision,
+      approvedMinutes: safeApprovedMinutes,
+      approverUid: adminUid,
+      approverName: clampString(adminName, BLUEPRINT_LIMITS.DISPLAY_NAME_MAX, 'Administrator'),
+      approverEmail: resolvedAdminEmail,
+      adminNote: clampString(
+        payload.adminNote || (decision === 'approved' ? 'Approved by Admin' : 'Rejected by Admin'),
+        BLUEPRINT_LIMITS.NOTES_MAX,
+        ''
+      ),
+      decidedAtIso: new Date().toISOString().slice(0, BLUEPRINT_LIMITS.PC_ISO_MAX),
+      updatedAt: serverTimestamp(),
+    });
+    void recordAdminActivity({
+      adminUid,
+      action: decision === 'approved' ? 'Approved Overtime' : 'Rejected Overtime',
+      category: 'overtime',
+      targetEmployeeUid: request.employeeUid,
+      targetLabel: `${request.employeeName} (${request.employeeCode})`,
+      details: `${request.dateKey} (${request.startTime}–${request.endTime}) → ${decision.toUpperCase()}${decision === 'approved' ? ` (${safeApprovedMinutes}m)` : ''}.`,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function adminDeleteOvertimeRequest(
+  requestId: string,
+  req?: OvertimeRequestRecord
+): Promise<void> {
+  const path = `overtime_requests/${requestId}`;
+  try {
+    await deleteDoc(doc(db, 'overtime_requests', requestId));
+    void recordAdminActivity({
+      action: 'Deleted Overtime Request',
+      category: 'overtime',
+      targetEmployeeUid: req?.employeeUid || '',
+      targetLabel: req ? `${req.employeeName} (${req.employeeCode})` : requestId,
+      details: req
+        ? `Removed overtime record for ${req.dateKey} (${req.startTime}–${req.endTime}).`
+        : `Removed overtime request ${requestId}.`,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// --- Time Entry & Time Correction Requests (Admin-Only Approval) ---
+
+export async function employeeSubmitTimeCorrectionRequest(
+  employee: EmployeeRecord,
+  payload: {
+    requestType: TimeCorrectionType;
+    targetLogId?: string;
+    dateKey: string;
+    originalTimeInDisplay?: string;
+    originalTimeOutDisplay?: string;
+    requestedTimeIn: string;
+    requestedTimeOut: string;
+    reason: string;
+  }
+): Promise<void> {
+  const dateKey = payload.dateKey.trim();
+  if (!BLUEPRINT_LIMITS.DATE_KEY_PATTERN.test(dateKey)) {
+    throw new Error('Please choose a valid shift date (YYYY-MM-DD).');
+  }
+  const requestedTimeIn = normalizeShiftStart(payload.requestedTimeIn, '');
+  const requestedTimeOut = normalizeShiftStart(payload.requestedTimeOut, '');
+  if (!requestedTimeIn || !requestedTimeOut) {
+    throw new Error('Please enter valid Requested Time In and Time Out.');
+  }
+  const requestedMinutes = computeMinutesBetween24h(
+    requestedTimeIn,
+    requestedTimeOut,
+    BLUEPRINT_LIMITS.TIME_CORRECTION_MINUTES_MAX
+  );
+  if (
+    requestedMinutes < 1 ||
+    requestedMinutes > BLUEPRINT_LIMITS.TIME_CORRECTION_MINUTES_MAX
+  ) {
+    throw new Error('Shift duration must be between 1 minute and 24 hours (1440 minutes).');
+  }
+  const targetLogId =
+    payload.requestType === 'correction' ? clampString(payload.targetLogId || '', 128, '') : '';
+  if (payload.requestType === 'correction' && !targetLogId) {
+    throw new Error('Please select the time log entry you want to correct.');
+  }
+  const reason = clampString(payload.reason, BLUEPRINT_LIMITS.NOTES_MAX, '');
+  if (!reason) {
+    throw new Error('Please provide a reason for your time entry or correction request.');
+  }
+
+  const currentUser = auth.currentUser;
+  const resolvedEmail =
+    currentUser?.emailVerified && currentUser.email
+      ? currentUser.email
+      : clampString(employee.email, BLUEPRINT_LIMITS.EMAIL_MAX, 'employee@office.local');
+
+  const requestId = generateSafeId('tcr');
+  const path = `time_correction_requests/${requestId}`;
+  try {
+    await setDoc(doc(db, 'time_correction_requests', requestId), {
+      employeeUid: employee.uid,
+      employeeName: clampString(employee.displayName, BLUEPRINT_LIMITS.DISPLAY_NAME_MAX, 'Employee'),
+      employeeEmail: resolvedEmail,
+      employeeCode: clampString(employee.employeeCode, BLUEPRINT_LIMITS.EMPLOYEE_CODE_MAX, 'EMP'),
+      department: clampString(employee.department, BLUEPRINT_LIMITS.DEPARTMENT_MAX, 'General Staff'),
+      requestType: payload.requestType,
+      targetLogId,
+      dateKey,
+      originalTimeInDisplay: clampString(
+        payload.originalTimeInDisplay || '',
+        BLUEPRINT_LIMITS.PC_DISPLAY_MAX,
+        ''
+      ),
+      originalTimeOutDisplay: clampString(
+        payload.originalTimeOutDisplay || '',
+        BLUEPRINT_LIMITS.PC_DISPLAY_MAX,
+        ''
+      ),
+      requestedTimeIn,
+      requestedTimeOut,
+      approvedTimeIn: '',
+      approvedTimeOut: '',
+      requestedMinutes,
+      approvedMinutes: 0,
+      reason,
+      status: 'pending',
+      approverUid: '',
+      approverName: '',
+      approverEmail: '',
+      adminNote: '',
+      decidedAtIso: '',
+      appliedLogId: '',
+      ...(employee.authUid ? { authUid: employee.authUid } : {}),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    void recordEmployeeActivity(employee, {
+      action:
+        payload.requestType === 'new_entry'
+          ? 'Requested Missed Time Entry'
+          : 'Requested Time Correction',
+      category: 'time_correction',
+      details: `${dateKey} (${requestedTimeIn}–${requestedTimeOut}, ${requestedMinutes}m): ${reason}`,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function employeeCancelTimeCorrectionRequest(
+  requestId: string,
+  employee?: EmployeeRecord,
+  summary?: string
+): Promise<void> {
+  const path = `time_correction_requests/${requestId}`;
+  try {
+    await deleteDoc(doc(db, 'time_correction_requests', requestId));
+    if (employee) {
+      void recordEmployeeActivity(employee, {
+        action: 'Cancelled Time Correction Request',
+        category: 'time_correction',
+        details: summary || `Cancelled pending time correction request (${requestId}).`,
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function adminDecideTimeCorrectionRequest(
+  adminUid: string,
+  adminEmail: string,
+  adminName: string,
+  request: TimeCorrectionRequestRecord,
+  decision: 'approved' | 'rejected',
+  officeSettings: OfficeSettingsRecord,
+  payload: {
+    approvedTimeIn?: string;
+    approvedTimeOut?: string;
+    punctuality?: 'on_time' | 'late';
+    adminNote?: string;
+  },
+  targetEmployee?: EmployeeRecord
+): Promise<void> {
+  const resolvedAdminEmail = clampString(
+    (auth.currentUser?.email || adminEmail).toLowerCase(),
+    BLUEPRINT_LIMITS.EMAIL_MAX,
+    ''
+  );
+  const resolvedAdminName = clampString(
+    adminName,
+    BLUEPRINT_LIMITS.DISPLAY_NAME_MAX,
+    'Administrator'
+  );
+  const decidedAtIso = new Date().toISOString().slice(0, BLUEPRINT_LIMITS.PC_ISO_MAX);
+
+  const finalIn = normalizeShiftStart(
+    payload.approvedTimeIn || request.requestedTimeIn,
+    request.requestedTimeIn
+  );
+  const finalOut = normalizeShiftStart(
+    payload.approvedTimeOut || request.requestedTimeOut,
+    request.requestedTimeOut
+  );
+
+  const batch = writeBatch(db);
+  const reqRef = doc(db, 'time_correction_requests', request.id);
+  let appliedLogId = request.appliedLogId || '';
+  let finalMinutes = 0;
+
+  if (decision === 'approved') {
+    finalMinutes = Math.max(
+      1,
+      computeMinutesBetween24h(finalIn, finalOut, BLUEPRINT_LIMITS.TIME_CORRECTION_MINUTES_MAX)
+    );
+    const displayIn = format24hToPcDisplay(finalIn);
+    const displayOut = format24hToPcDisplay(finalOut);
+    const inMs = buildEpochMsForDateAnd24h(request.dateKey, finalIn);
+    const rawOutMs = buildEpochMsForDateAnd24h(request.dateKey, finalOut);
+    const outMs = rawOutMs >= inMs ? rawOutMs : inMs + finalMinutes * 60000;
+    const shiftStart = targetEmployee?.shiftStart || officeSettings.defaultShiftStart || '09:00';
+    const finalPunctuality =
+      payload.punctuality ||
+      computePunctualityFrom24h(finalIn, shiftStart, officeSettings.graceMinutes);
+    const pc = getPcClockSnapshot();
+
+    const candidateLogId =
+      request.requestType === 'correction' && request.targetLogId
+        ? request.targetLogId
+        : request.appliedLogId || '';
+
+    let existingLogSnap = null;
+    if (candidateLogId) {
+      existingLogSnap = await getDoc(doc(db, 'time_logs', candidateLogId));
+    }
+
+    if (existingLogSnap && existingLogSnap.exists()) {
+      appliedLogId = candidateLogId;
+      const existingData = existingLogSnap.data() as TimeLogRecord;
+      const updatedNotes = clampString(
+        existingData.notes
+          ? `${existingData.notes} (Time corrected by Admin)`
+          : `Time corrected by Admin: ${request.reason}`,
+        BLUEPRINT_LIMITS.NOTES_MAX,
+        'Time corrected by Admin'
+      );
+      batch.update(doc(db, 'time_logs', candidateLogId), {
+        pcDateKey: request.dateKey,
+        pcTimeInIso: clampString(`${request.dateKey}T${finalIn}:00`, BLUEPRINT_LIMITS.PC_ISO_MAX),
+        pcTimeInDisplay: displayIn,
+        pcTimeInMs: inMs,
+        pcTimeOutIso: clampString(`${request.dateKey}T${finalOut}:00`, BLUEPRINT_LIMITS.PC_ISO_MAX),
+        pcTimeOutDisplay: displayOut,
+        pcTimeOutMs: outMs,
+        durationMinutes: finalMinutes,
+        status: 'clocked_out',
+        punctuality: finalPunctuality,
+        notes: updatedNotes,
+        updatedAt: serverTimestamp(),
+      });
+
+      if (targetEmployee && targetEmployee.activeLogId === candidateLogId) {
+        batch.update(doc(db, 'employees', request.employeeUid), {
+          currentStatus: 'clocked_out',
+          activeLogId: '',
+          lastClockOutPcIso: clampString(
+            `${request.dateKey}T${finalOut}:00`,
+            BLUEPRINT_LIMITS.PC_ISO_MAX
+          ),
+          lastClockOutPcDisplay: displayOut,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } else {
+      const newLogId = generateSafeId('log');
+      appliedLogId = newLogId;
+      batch.set(doc(db, 'time_logs', newLogId), {
+        employeeUid: request.employeeUid,
+        employeeName: request.employeeName,
+        employeeEmail: request.employeeEmail,
+        employeeCode: request.employeeCode,
+        department: request.department,
+        status: 'clocked_out',
+        punctuality: finalPunctuality,
+        pcDateKey: request.dateKey,
+        pcTimezone: targetEmployee?.lastPcTimezone || pc.timezone,
+        pcTimeInIso: clampString(`${request.dateKey}T${finalIn}:00`, BLUEPRINT_LIMITS.PC_ISO_MAX),
+        pcTimeInDisplay: displayIn,
+        pcTimeInMs: inMs,
+        pcTimeOutIso: clampString(`${request.dateKey}T${finalOut}:00`, BLUEPRINT_LIMITS.PC_ISO_MAX),
+        pcTimeOutDisplay: displayOut,
+        pcTimeOutMs: outMs,
+        durationMinutes: finalMinutes,
+        notes: clampString(
+          `Approved time entry: ${request.reason}`,
+          BLUEPRINT_LIMITS.NOTES_MAX,
+          'Approved time entry'
+        ),
+        locationInLabel: '',
+        locationInLat: 0,
+        locationInLng: 0,
+        locationInAccuracyM: 0,
+        hasLocationIn: false,
+        locationOutLabel: '',
+        locationOutLat: 0,
+        locationOutLng: 0,
+        locationOutAccuracyM: 0,
+        hasLocationOut: false,
+        ...(request.authUid ? { authUid: request.authUid } : {}),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    batch.update(reqRef, {
+      status: 'approved',
+      approvedTimeIn: finalIn,
+      approvedTimeOut: finalOut,
+      approvedMinutes: finalMinutes,
+      approverUid: adminUid,
+      approverName: resolvedAdminName,
+      approverEmail: resolvedAdminEmail,
+      adminNote: clampString(
+        payload.adminNote || 'Approved & applied to Time Logs by Admin',
+        BLUEPRINT_LIMITS.NOTES_MAX,
+        'Approved by Admin'
+      ),
+      decidedAtIso,
+      appliedLogId,
+      updatedAt: serverTimestamp(),
+    });
+
+    queueActivityLogInBatch(batch, {
+      actorUid: adminUid,
+      actorName: resolvedAdminName,
+      actorEmail: resolvedAdminEmail,
+      actorRole: 'admin',
+      action:
+        request.requestType === 'new_entry'
+          ? 'Approved Missed Time Entry'
+          : 'Approved Time Correction',
+      category: 'time_correction',
+      targetEmployeeUid: request.employeeUid,
+      targetLabel: `${request.employeeName} (${request.employeeCode})`,
+      details: `Approved ${request.dateKey} (${finalIn}–${finalOut}, ${finalMinutes}m) and synced to Time Logs.`,
+    });
+  } else {
+    batch.update(reqRef, {
+      status: 'rejected',
+      approvedTimeIn: '',
+      approvedTimeOut: '',
+      approvedMinutes: 0,
+      approverUid: adminUid,
+      approverName: resolvedAdminName,
+      approverEmail: resolvedAdminEmail,
+      adminNote: clampString(
+        payload.adminNote || 'Rejected by Admin',
+        BLUEPRINT_LIMITS.NOTES_MAX,
+        'Rejected by Admin'
+      ),
+      decidedAtIso,
+      appliedLogId: request.appliedLogId || '',
+      updatedAt: serverTimestamp(),
+    });
+
+    queueActivityLogInBatch(batch, {
+      actorUid: adminUid,
+      actorName: resolvedAdminName,
+      actorEmail: resolvedAdminEmail,
+      actorRole: 'admin',
+      action:
+        request.requestType === 'new_entry'
+          ? 'Rejected Missed Time Entry'
+          : 'Rejected Time Correction',
+      category: 'time_correction',
+      targetEmployeeUid: request.employeeUid,
+      targetLabel: `${request.employeeName} (${request.employeeCode})`,
+      details: `Rejected ${request.dateKey} (${request.requestedTimeIn}–${request.requestedTimeOut}): ${payload.adminNote || 'Rejected by Admin'}.`,
+    });
+  }
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `time_correction_requests/${request.id}`);
+  }
+}
+
+export async function adminDeleteTimeCorrectionRequest(
+  req: TimeCorrectionRequestRecord
+): Promise<void> {
+  const path = `time_correction_requests/${req.id}`;
+  try {
+    await deleteDoc(doc(db, 'time_correction_requests', req.id));
+    void recordAdminActivity({
+      action: 'Deleted Time Correction Request',
+      category: 'time_correction',
+      targetEmployeeUid: req.employeeUid,
+      targetLabel: `${req.employeeName} (${req.employeeCode})`,
+      details: `Deleted ${req.requestType === 'new_entry' ? 'missed time entry' : 'time correction'} request for ${req.dateKey}.`,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export function exportActivityLogsToCsv(
+  logs: ActivityLogRecord[],
+  filenamePrefix = 'MyShift_GHS_Activity_Logs'
+): void {
+  const headers = [
+    'Date (PC)',
+    'Time (PC)',
+    'Actor Role',
+    'Actor Name',
+    'Actor Email',
+    'Category',
+    'Action',
+    'Target',
+    'Details',
+  ];
+
+  const escapeCsv = (val: string | number) => {
+    const str = String(val ?? '');
+    if (str.includes(',') || str.includes('"') || str.includes('\n')) {
+      return `"${str.replace(/"/g, '""')}"`;
+    }
+    return str;
+  };
+
+  const rows = logs.map((item) =>
+    [
+      item.pcDateKey,
+      item.pcTimeDisplay,
+      item.actorRole === 'admin' ? 'Admin' : 'Employee',
+      item.actorName,
+      item.actorEmail,
+      item.category,
+      item.action,
+      item.targetLabel,
+      item.details,
+    ]
+      .map(escapeCsv)
+      .join(',')
+  );
+
+  const csvContent = '\uFEFF' + [headers.join(','), ...rows].join('\n');
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = `${filenamePrefix}_${getPcClockSnapshot().dateKey}.csv`;
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
+  URL.revokeObjectURL(url);
 }

@@ -49,7 +49,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 
   return (
     <header className="sticky top-0 z-30 bg-white/90 backdrop-blur-md border-b border-slate-200">
-      <div className="max-w-[1440px] mx-auto px-6 h-16 flex items-center justify-between gap-8">
+      <div className="max-w-[1440px] mx-auto px-6 h-16 flex items-center justify-between gap-6">
         {/* Zone 1: Single text element wordmark */}
         <span className="font-heading text-base sm:text-lg lg:text-xl font-bold tracking-tight whitespace-nowrap shrink-0">
           <span className="text-[#1577C8]">GHS</span>{' '}
@@ -60,7 +60,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         <nav
           ref={navRef}
           aria-label="Primary"
-          className="relative hidden md:flex items-center gap-7 text-sm font-medium"
+          className="relative hidden md:flex items-center gap-5 text-xs lg:text-sm font-medium"
         >
           {navItems.map((item) => {
             const isActive = item.id === activeNavId;
