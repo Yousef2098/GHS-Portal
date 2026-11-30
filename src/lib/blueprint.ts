@@ -1,9 +1,10 @@
 import { Timestamp } from 'firebase/firestore';
 
 export const BOOTSTRAPPED_ADMIN_EMAILS = [
-  'escariojosef20@gmail.com',
-  'cedintracare@gmail.com',
   'hiballesjho@gmail.com',
+  'cedintracare@gmail.com',
+  'escariojosef.20@gmail.com',
+  'escariojosef20@gmail.com',
 ] as const;
 
 export const BLUEPRINT_LIMITS = {

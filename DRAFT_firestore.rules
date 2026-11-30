@@ -32,13 +32,19 @@ service cloud.firestore {
     }
 
     function isBootstrappedAdmin() {
-      return isVerified() && request.auth.token.email in ['escariojosef20@gmail.com', 'cedintracare@gmail.com', 'hiballesjho@gmail.com'];
+      return isVerified()
+        && ('email' in request.auth.token)
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() in [
+          'hiballesjho@gmail.com',
+          'cedintracare@gmail.com',
+          'escariojosef.20@gmail.com',
+          'escariojosef20@gmail.com'
+        ];
     }
 
     function isAdmin() {
-      return isBootstrappedAdmin() || (
-        isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
-      );
+      return isBootstrappedAdmin();
     }
 
     function isOwner(uid) {
@@ -520,26 +526,11 @@ service cloud.firestore {
       allow delete: if isValidId(settingId) && isAdmin();
     }
 
-    // 5. Admins collection
+    // 5. Admins collection (locked down; admin access strictly governed by verified allowlist)
     match /admins/{uid} {
-      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow get: if isValidId(uid) && isAdmin();
       allow list: if isAdmin();
-
-      allow create: if isValidId(uid)
-        && isAdmin()
-        && isValidAdminUser(incoming())
-        && incoming().uid == uid
-        && incoming().grantedBy == request.auth.uid
-        && incoming().createdAt == request.time;
-
-      allow update: if isValidId(uid)
-        && isAdmin()
-        && isValidAdminUser(incoming())
-        && incoming().uid == existing().uid
-        && incoming().grantedBy == existing().grantedBy
-        && incoming().createdAt == existing().createdAt;
-
-      allow delete: if isValidId(uid) && isAdmin();
+      allow create, update, delete: if false;
     }
 
     // 6. Daily Attendance Status Overrides (Absent / On Leave records managed by admins)

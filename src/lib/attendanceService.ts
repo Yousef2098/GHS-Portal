@@ -56,17 +56,8 @@ function generateSafeId(prefix: string): string {
 
 export async function checkIsAdmin(user: User): Promise<boolean> {
   if (!user.emailVerified) return false;
-  const email = (user.email || '').toLowerCase();
-  if ((BOOTSTRAPPED_ADMIN_EMAILS as readonly string[]).includes(email)) {
-    return true;
-  }
-  try {
-    const snap = await getDoc(doc(db, 'admins', user.uid));
-    return snap.exists();
-  } catch (error) {
-    console.warn('Admin check fallback:', error);
-    return false;
-  }
+  const email = (user.email || '').trim().toLowerCase();
+  return (BOOTSTRAPPED_ADMIN_EMAILS as readonly string[]).includes(email);
 }
 
 export async function loadOfficeSettings(): Promise<OfficeSettingsRecord | null> {
