@@ -515,7 +515,7 @@ export const StaffAccountsManager: React.FC<StaffAccountsManagerProps> = ({
                   htmlFor="create-staff-fullname"
                   className="block text-xs font-medium text-slate-700 mb-1"
                 >
-                  Full Name
+                  Full Name (Last Name, First Name)
                 </label>
                 <input
                   id="create-staff-fullname"
@@ -524,7 +524,7 @@ export const StaffAccountsManager: React.FC<StaffAccountsManagerProps> = ({
                   value={form.displayName}
                   onChange={(e) => setForm({ ...form, displayName: e.target.value })}
                   maxLength={BLUEPRINT_LIMITS.DISPLAY_NAME_MAX}
-                  placeholder="Maria Santos"
+                  placeholder="Santos, Maria"
                   className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-slate-900"
                 />
               </div>
@@ -669,7 +669,8 @@ export const StaffAccountsManager: React.FC<StaffAccountsManagerProps> = ({
                 Staff Login Accounts ({staffAccounts.length})
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Reset forgotten passwords or temporarily disable employee login access anytime.
+                Includes Admin-created and self-registered local accounts. Only Admins can reset
+                employee passwords or disable login access.
               </p>
             </div>
 

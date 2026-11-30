@@ -25,6 +25,7 @@ import {
   AuthLinkRecord,
   BLUEPRINT_LIMITS,
   BOOTSTRAPPED_ADMIN_EMAILS,
+  DEFAULT_OFFICE_SETTINGS,
   EmployeeInviteRecord,
   EmployeeRecord,
   OfficeSettingsRecord,
@@ -54,6 +55,14 @@ function generateSafeId(prefix: string): string {
   return id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, BLUEPRINT_LIMITS.ID_MAX);
 }
 
+let activeLocalRegistrationPromise: Promise<void> | null = null;
+
+async function waitForActiveLocalRegistration(): Promise<void> {
+  if (activeLocalRegistrationPromise) {
+    await activeLocalRegistrationPromise.catch(() => {});
+  }
+}
+
 export async function checkIsAdmin(user: User): Promise<boolean> {
   if (!user.emailVerified) return false;
   const email = (user.email || '').trim().toLowerCase();
@@ -61,6 +70,7 @@ export async function checkIsAdmin(user: User): Promise<boolean> {
 }
 
 export async function loadOfficeSettings(): Promise<OfficeSettingsRecord | null> {
+  await waitForActiveLocalRegistration();
   const path = 'office_settings/default';
   try {
     const snap = await getDoc(doc(db, 'office_settings', 'default'));
@@ -75,6 +85,7 @@ export async function resolveEmployeeSessionProfile(
   user: User,
   settings: OfficeSettingsRecord
 ): Promise<EmployeeRecord> {
+  await waitForActiveLocalRegistration();
   const linkPath = `auth_links/${user.uid}`;
   let linkSnap;
   try {
@@ -1756,6 +1767,183 @@ export async function adminCreateStaffAccount(
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `staff_accounts/${username}`);
+  }
+}
+
+export function formatLastFirstName(lastName: string, firstName: string): string {
+  const cleanLast = lastName.trim().replace(/[,\s]+$/g, '');
+  const cleanFirst = firstName.trim().replace(/^[,\s]+/g, '');
+  if (!cleanLast || !cleanFirst) return '';
+  return clampString(`${cleanLast}, ${cleanFirst}`, BLUEPRINT_LIMITS.DISPLAY_NAME_MAX, '');
+}
+
+export async function selfRegisterLocalStaffAccount(payload: {
+  username: string;
+  lastName: string;
+  firstName: string;
+  password: string;
+  department?: string;
+  jobTitle?: string;
+}): Promise<{
+  username: string;
+  displayName: string;
+  employeeCode: string;
+  employeeUid: string;
+}> {
+  const username = normalizeStaffUsername(payload.username);
+  if (
+    username.length < BLUEPRINT_LIMITS.USERNAME_MIN ||
+    !BLUEPRINT_LIMITS.USERNAME_PATTERN.test(username)
+  ) {
+    throw new Error(
+      `Username must be ${BLUEPRINT_LIMITS.USERNAME_MIN}–${BLUEPRINT_LIMITS.USERNAME_MAX} lowercase letters, numbers, _ or -.`
+    );
+  }
+
+  const cleanLast = clampString(payload.lastName.trim().replace(/[,\s]+$/g, ''), 48, '');
+  const cleanFirst = clampString(payload.firstName.trim().replace(/^[,\s]+/g, ''), 48, '');
+  if (!cleanLast || !cleanFirst) {
+    throw new Error('Both Last Name and First Name are required.');
+  }
+  const displayName = formatLastFirstName(cleanLast, cleanFirst);
+  if (displayName.length < 3) {
+    throw new Error('Please enter your complete Last Name and First Name.');
+  }
+
+  if (
+    payload.password.length < BLUEPRINT_LIMITS.PASSWORD_MIN ||
+    payload.password.length > BLUEPRINT_LIMITS.PASSWORD_MAX
+  ) {
+    throw new Error(`Password must be at least ${BLUEPRINT_LIMITS.PASSWORD_MIN} characters long.`);
+  }
+
+  const cleanDept = clampString(
+    payload.department || 'General Staff',
+    BLUEPRINT_LIMITS.DEPARTMENT_MAX,
+    'General Staff'
+  );
+  const cleanTitle = clampString(
+    payload.jobTitle || 'RN Case Coordinator',
+    BLUEPRINT_LIMITS.JOB_TITLE_MAX,
+    'RN Case Coordinator'
+  );
+
+  const existingLookup = await getDoc(doc(db, 'staff_login_lookup', username));
+  if (existingLookup.exists()) {
+    throw new Error(`Username "${username}" is already taken. Please choose another username.`);
+  }
+
+  const authEmail = buildSyntheticStaffEmail(username, 1);
+
+  let releaseRegistrationLock!: () => void;
+  activeLocalRegistrationPromise = new Promise<void>((resolve) => {
+    releaseRegistrationLock = resolve;
+  });
+
+  let createdUser: User | null = null;
+  try {
+    try {
+      const cred = await createUserWithEmailAndPassword(auth, authEmail, payload.password);
+      createdUser = cred.user;
+    } catch (authError) {
+      const code =
+        typeof authError === 'object' && authError !== null && 'code' in authError
+          ? String((authError as { code?: unknown }).code || '')
+          : '';
+      if (code === 'auth/email-already-in-use') {
+        throw new Error(
+          `Username "${username}" is already registered. Please choose a different username or sign in.`
+        );
+      }
+      throw new Error(formatStaffAuthError(authError));
+    }
+
+    const newAuthUid = createdUser.uid;
+    const employeeCode = clampString(
+      `EMP-${newAuthUid.slice(0, 6).toUpperCase()}`,
+      BLUEPRINT_LIMITS.EMPLOYEE_CODE_MAX,
+      'EMP-STAFF'
+    );
+    const shiftStart = DEFAULT_OFFICE_SETTINGS.defaultShiftStart || '09:00';
+
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'staff_login_lookup', username), {
+      username,
+      authEmail,
+      status: 'active',
+      updatedAt: serverTimestamp(),
+    });
+
+    batch.set(doc(db, 'staff_accounts', username), {
+      username,
+      authEmail,
+      authVersion: 1,
+      employeeUid: newAuthUid,
+      authUid: newAuthUid,
+      displayName,
+      employeeCode,
+      department: cleanDept,
+      jobTitle: cleanTitle,
+      shiftStart,
+      status: 'active',
+      createdBy: newAuthUid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    batch.set(doc(db, 'auth_links', newAuthUid), {
+      authUid: newAuthUid,
+      employeeUid: newAuthUid,
+      username,
+      status: 'active',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    batch.set(doc(db, 'employees', newAuthUid), {
+      uid: newAuthUid,
+      authUid: newAuthUid,
+      username,
+      accountType: 'staff',
+      displayName,
+      email: authEmail,
+      employeeCode,
+      department: cleanDept,
+      jobTitle: cleanTitle,
+      shiftStart,
+      currentStatus: 'clocked_out',
+      activeLogId: '',
+      lastClockInPcIso: '',
+      lastClockInPcDisplay: '',
+      lastClockOutPcIso: '',
+      lastClockOutPcDisplay: '',
+      lastPcTimezone: getPcClockSnapshot().timezone,
+      lastLocationLabel: '',
+      lastLocationLat: 0,
+      lastLocationLng: 0,
+      lastLocationAccuracyM: 0,
+      hasLastLocation: false,
+      nameConfirmed: true,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    try {
+      await batch.commit();
+      return {
+        username,
+        displayName,
+        employeeCode,
+        employeeUid: newAuthUid,
+      };
+    } catch (batchError) {
+      await createdUser.delete().catch(() => {});
+      await signOut(auth).catch(() => {});
+      handleFirestoreError(batchError, OperationType.WRITE, `staff_accounts/${username}`);
+    }
+  } finally {
+    releaseRegistrationLock();
+    activeLocalRegistrationPromise = null;
   }
 }
 

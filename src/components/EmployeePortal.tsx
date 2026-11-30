@@ -498,7 +498,7 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                   htmlFor="emp-profile-name"
                   className="block text-xs font-medium text-slate-700 mb-1"
                 >
-                  Complete Full Name
+                  Complete Full Name (Last Name, First Name)
                 </label>
                 <input
                   id="emp-profile-name"
@@ -510,7 +510,7 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                   onChange={(e) =>
                     setProfileForm({ ...profileForm, displayName: e.target.value })
                   }
-                  placeholder="e.g. Juan Dela Cruz"
+                  placeholder="e.g. Santos, Maria"
                   className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-slate-900"
                 />
               </div>
