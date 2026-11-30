@@ -1,11 +1,46 @@
-<div align="center">
+# MyShift_GHS — GHS Healthcare Support Services Office Portal
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+Real-time employee time in/out portal synced to PC system time, GPS location capture, payslip management, non-Gmail staff accounts, and an administrative attendance console backed by Firebase.
 
-  <h1>Built with AI Studio</h2>
+## Local Development
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+```bash
+npm install
+npm run dev
+```
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+The app runs on `http://localhost:3000`.
 
-</div>
+## Push to GitHub (`ghs-office-portal`)
+
+1. Create an empty repository named **`ghs-office-portal`** on GitHub (do not initialize with a README or `.gitignore`).
+2. Push this codebase from your terminal:
+
+```bash
+git branch -M main
+git remote add origin https://github.com/<YOUR_GITHUB_USERNAME>/ghs-office-portal.git
+git push -u origin main
+```
+
+## Deploy on Vercel
+
+1. Go to [Vercel](https://vercel.com/new) and import the **`ghs-office-portal`** GitHub repository.
+2. Vercel auto-detects **Vite** from `vercel.json`:
+   - **Build Command:** `npm run build`
+   - **Output Directory:** `dist`
+3. *(Optional)* Under **Environment Variables**, add `VITE_GOOGLE_MAPS_API_KEY` if you want embedded Google Maps pins and street-address lookup on the Live Attendance map.
+4. Click **Deploy**.
+
+## Required Firebase Console Setup for Vercel
+
+Your Firebase web config is already included in `firebase-applet-config.json` (project `marklar-bond-qg33w`). After your Vercel URL is created (for example `https://ghs-office-portal.vercel.app`), complete these checks in the [Firebase Console](https://console.firebase.google.com/):
+
+1. **Authorize Your Vercel Domain (Required for Google Sign-In)**
+   - Go to **Authentication** → **Settings** → **Authorized domains** → **Add domain**.
+   - Add your Vercel domain (`ghs-office-portal.vercel.app` and any custom domain).
+2. **Enable Email/Password Provider (Required for Non-Gmail Staff Login)**
+   - Go to **Authentication** → **Sign-in method**.
+   - Ensure **Google** and **Email/Password** are both **Enabled**.
+3. **Firestore Security Rules**
+   - Security rules live in `firestore.rules` and schema definitions in `firebase-blueprint.json`.
+   - Review and update rules before broad rollout if your organization adds new roles or policies.

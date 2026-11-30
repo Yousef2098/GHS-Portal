@@ -1,0 +1,10 @@
+{
+  "name": "GHS Office Portal",
+  "description": "Real-time employee time in and out portal synced to PC system time and an administrative attendance console.",
+  "requestFramePermissions": [
+    "geolocation"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

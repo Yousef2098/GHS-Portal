@@ -1,0 +1,864 @@
+{
+  "entities": {
+    "Employee": {
+      "title": "Employee",
+      "description": "Office employee profile and current real-time clock-in/out status.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the employee."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Full name of the employee."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 150,
+          "description": "Verified work email of the employee."
+        },
+        "employeeCode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "description": "Office employee identifier code."
+        },
+        "department": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Assigned office department."
+        },
+        "jobTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Employee job role or title."
+        },
+        "shiftStart": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 5,
+          "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$",
+          "description": "Expected daily shift start time in 24h HH:MM format."
+        },
+        "currentStatus": {
+          "type": "string",
+          "enum": ["clocked_in", "clocked_out"],
+          "description": "Current live attendance state."
+        },
+        "activeLogId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128,
+          "description": "Active time_logs document ID while clocked in, or empty string when clocked out."
+        },
+        "lastClockInPcIso": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64,
+          "description": "ISO timestamp from employee PC clock on latest time in."
+        },
+        "lastClockInPcDisplay": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 32,
+          "description": "Formatted PC local time string on latest time in."
+        },
+        "lastClockOutPcIso": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64,
+          "description": "ISO timestamp from employee PC clock on latest time out."
+        },
+        "lastClockOutPcDisplay": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 32,
+          "description": "Formatted PC local time string on latest time out."
+        },
+        "lastPcTimezone": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80,
+          "description": "PC IANA timezone and UTC offset."
+        },
+        "lastLocationLabel": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 180,
+          "description": "Human-readable address or coordinates of latest punch."
+        },
+        "lastLocationLat": {
+          "type": "number",
+          "description": "Latitude of latest punch."
+        },
+        "lastLocationLng": {
+          "type": "number",
+          "description": "Longitude of latest punch."
+        },
+        "lastLocationAccuracyM": {
+          "type": "number",
+          "description": "GPS accuracy radius in meters for latest punch."
+        },
+        "hasLastLocation": {
+          "type": "boolean",
+          "description": "Whether valid GPS coordinates were captured on latest punch."
+        },
+        "nameConfirmed": {
+          "type": "boolean",
+          "description": "Whether the employee has entered/confirmed their complete full name."
+        },
+        "authUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Current active Firebase Auth UID bound to this employee (rotates on admin password reset)."
+        },
+        "username": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 40,
+          "pattern": "^[a-z0-9_\\-]+$",
+          "description": "Staff login username when created without Gmail."
+        },
+        "accountType": {
+          "type": "string",
+          "enum": ["google", "staff"],
+          "description": "Whether this account signs in via Google or admin-created username/password."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "email",
+        "employeeCode",
+        "department",
+        "jobTitle",
+        "shiftStart",
+        "currentStatus",
+        "activeLogId",
+        "lastClockInPcIso",
+        "lastClockInPcDisplay",
+        "lastClockOutPcIso",
+        "lastClockOutPcDisplay",
+        "lastPcTimezone",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TimeLog": {
+      "title": "TimeLog",
+      "description": "Individual employee time-in and time-out shift log synced to PC clock.",
+      "type": "object",
+      "properties": {
+        "employeeUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the employee who owns this log."
+        },
+        "employeeName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Display name at the time of clock-in."
+        },
+        "employeeEmail": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 150,
+          "description": "Employee email at the time of clock-in."
+        },
+        "employeeCode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "description": "Employee code."
+        },
+        "department": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Employee department."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["clocked_in", "clocked_out"],
+          "description": "Session state."
+        },
+        "punctuality": {
+          "type": "string",
+          "enum": ["on_time", "late"],
+          "description": "Whether the PC clock-in time was within shift start + grace window."
+        },
+        "pcDateKey": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "description": "Local PC date in YYYY-MM-DD format."
+        },
+        "pcTimezone": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Local PC timezone string."
+        },
+        "pcTimeInIso": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "PC clock ISO timestamp when employee timed in."
+        },
+        "pcTimeInDisplay": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "description": "Formatted PC clock time when employee timed in."
+        },
+        "pcTimeInMs": {
+          "type": "number",
+          "description": "PC epoch milliseconds on time in."
+        },
+        "pcTimeOutIso": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64,
+          "description": "PC clock ISO timestamp when employee timed out, or empty string if active."
+        },
+        "pcTimeOutDisplay": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 32,
+          "description": "Formatted PC clock time when employee timed out, or empty string if active."
+        },
+        "pcTimeOutMs": {
+          "type": "number",
+          "description": "PC epoch milliseconds on time out, or 0 if active."
+        },
+        "durationMinutes": {
+          "type": "number",
+          "description": "Calculated shift duration in minutes, or 0 if active."
+        },
+        "notes": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 240,
+          "description": "Optional note recorded with shift."
+        },
+        "locationInLabel": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 180,
+          "description": "Address or coordinates captured on Time In."
+        },
+        "locationInLat": {
+          "type": "number",
+          "description": "Latitude captured on Time In."
+        },
+        "locationInLng": {
+          "type": "number",
+          "description": "Longitude captured on Time In."
+        },
+        "locationInAccuracyM": {
+          "type": "number",
+          "description": "GPS accuracy in meters on Time In."
+        },
+        "hasLocationIn": {
+          "type": "boolean",
+          "description": "Whether valid coordinates were captured on Time In."
+        },
+        "locationOutLabel": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 180,
+          "description": "Address or coordinates captured on Time Out."
+        },
+        "locationOutLat": {
+          "type": "number",
+          "description": "Latitude captured on Time Out."
+        },
+        "locationOutLng": {
+          "type": "number",
+          "description": "Longitude captured on Time Out."
+        },
+        "locationOutAccuracyM": {
+          "type": "number",
+          "description": "GPS accuracy in meters on Time Out."
+        },
+        "hasLocationOut": {
+          "type": "boolean",
+          "description": "Whether valid coordinates were captured on Time Out."
+        },
+        "authUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Active Firebase Auth UID authorized to read this log."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "employeeUid",
+        "employeeName",
+        "employeeEmail",
+        "employeeCode",
+        "department",
+        "status",
+        "punctuality",
+        "pcDateKey",
+        "pcTimezone",
+        "pcTimeInIso",
+        "pcTimeInDisplay",
+        "pcTimeInMs",
+        "pcTimeOutIso",
+        "pcTimeOutDisplay",
+        "pcTimeOutMs",
+        "durationMinutes",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "EmployeeInvite": {
+      "title": "EmployeeInvite",
+      "description": "Admin pre-registered employee defaults matched by email on first sign-in.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 150
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "employeeCode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "department": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "jobTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "shiftStart": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 5,
+          "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$"
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "email",
+        "displayName",
+        "employeeCode",
+        "department",
+        "jobTitle",
+        "shiftStart",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "OfficeSettings": {
+      "title": "OfficeSettings",
+      "description": "Global office attendance configuration.",
+      "type": "object",
+      "properties": {
+        "officeName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "defaultShiftStart": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 5,
+          "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$"
+        },
+        "graceMinutes": {
+          "type": "number"
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "officeName",
+        "defaultShiftStart",
+        "graceMinutes",
+        "updatedBy",
+        "updatedAt"
+      ]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized portal administrator record.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 150
+        },
+        "grantedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "grantedBy", "createdAt"]
+    },
+    "AttendanceStatus": {
+      "title": "AttendanceStatus",
+      "description": "Admin-recorded daily absence or leave status for an employee on a specific PC date.",
+      "type": "object",
+      "properties": {
+        "dateKey": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "description": "Date in YYYY-MM-DD format."
+        },
+        "employeeUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the employee."
+        },
+        "employeeName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "employeeCode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "department": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "status": {
+          "type": "string",
+          "enum": ["absent", "leave"],
+          "description": "Explicit non-present attendance classification for the date."
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80,
+          "description": "Leave type or absence reason."
+        },
+        "notes": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 240,
+          "description": "Optional admin notes."
+        },
+        "markedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "dateKey",
+        "employeeUid",
+        "employeeName",
+        "employeeCode",
+        "department",
+        "status",
+        "reason",
+        "notes",
+        "markedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Payslip": {
+      "title": "Payslip",
+      "description": "Employee compensation statement issued by admins for a pay period.",
+      "type": "object",
+      "properties": {
+        "employeeUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "employeeName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "employeeEmail": { "type": "string", "format": "email", "minLength": 3, "maxLength": 150 },
+        "employeeCode": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "department": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "jobTitle": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "payPeriodLabel": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "payPeriodStart": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "payPeriodEnd": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "payDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "currency": { "type": "string", "enum": ["PHP", "USD"] },
+        "hourlyRate": { "type": "number" },
+        "regularHours": { "type": "number" },
+        "overtimeHours": { "type": "number" },
+        "basicPay": { "type": "number" },
+        "overtimePay": { "type": "number" },
+        "allowances": { "type": "number" },
+        "deductions": { "type": "number" },
+        "grossPay": { "type": "number" },
+        "netPay": { "type": "number" },
+        "status": { "type": "string", "enum": ["draft", "issued"] },
+        "notes": { "type": "string", "minLength": 0, "maxLength": 240 },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "employeeUid",
+        "employeeName",
+        "employeeEmail",
+        "employeeCode",
+        "department",
+        "jobTitle",
+        "payPeriodLabel",
+        "payPeriodStart",
+        "payPeriodEnd",
+        "payDate",
+        "currency",
+        "hourlyRate",
+        "regularHours",
+        "overtimeHours",
+        "basicPay",
+        "overtimePay",
+        "allowances",
+        "deductions",
+        "grossPay",
+        "netPay",
+        "status",
+        "notes",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StaffLoginLookup": {
+      "title": "StaffLoginLookup",
+      "description": "Non-PII username routing lookup mapping a staff username to its synthetic internal auth login identifier and active status.",
+      "type": "object",
+      "properties": {
+        "username": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 40,
+          "pattern": "^[a-z0-9_\\-]+$"
+        },
+        "authEmail": {
+          "type": "string",
+          "format": "email",
+          "minLength": 5,
+          "maxLength": 150
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "disabled"]
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["username", "authEmail", "status", "updatedAt"]
+    },
+    "StaffAccount": {
+      "title": "StaffAccount",
+      "description": "Admin-managed non-Gmail employee account metadata and password rotation version.",
+      "type": "object",
+      "properties": {
+        "username": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 40,
+          "pattern": "^[a-z0-9_\\-]+$"
+        },
+        "authEmail": {
+          "type": "string",
+          "format": "email",
+          "minLength": 5,
+          "maxLength": 150
+        },
+        "authVersion": { "type": "number" },
+        "employeeUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "employeeCode": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "department": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "jobTitle": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "shiftStart": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 5,
+          "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$"
+        },
+        "status": { "type": "string", "enum": ["active", "disabled"] },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "username",
+        "authEmail",
+        "authVersion",
+        "employeeUid",
+        "authUid",
+        "displayName",
+        "employeeCode",
+        "department",
+        "jobTitle",
+        "shiftStart",
+        "status",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AuthLink": {
+      "title": "AuthLink",
+      "description": "Maps a Firebase Auth UID for a non-Gmail staff login to its stable employee document ID.",
+      "type": "object",
+      "properties": {
+        "authUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "employeeUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "username": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 40,
+          "pattern": "^[a-z0-9_\\-]+$"
+        },
+        "status": { "type": "string", "enum": ["active", "disabled"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authUid", "employeeUid", "username", "status", "createdAt", "updatedAt"]
+    },
+    "PasswordResetRequest": {
+      "title": "PasswordResetRequest",
+      "description": "Employee forgot-password request submitted on the sign-in screen for admin password reset and notification.",
+      "type": "object",
+      "properties": {
+        "username": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 40,
+          "pattern": "^[a-z0-9_\\-]+$"
+        },
+        "requesterName": { "type": "string", "minLength": 0, "maxLength": 100 },
+        "note": { "type": "string", "minLength": 0, "maxLength": 240 },
+        "status": { "type": "string", "enum": ["pending", "resolved", "dismissed"] },
+        "adminNote": { "type": "string", "minLength": 0, "maxLength": 240 },
+        "resolvedBy": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "username",
+        "requesterName",
+        "note",
+        "status",
+        "adminNote",
+        "resolvedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/employees/{uid}": {
+      "schema": { "$ref": "#/entities/Employee" },
+      "description": "Employee profiles and real-time clock status, readable only by owner or admin."
+    },
+    "/time_logs/{logId}": {
+      "schema": { "$ref": "#/entities/TimeLog" },
+      "description": "Employee time-in/out logs synced to PC clock and Firestore server timestamp."
+    },
+    "/employee_invites/{inviteId}": {
+      "schema": { "$ref": "#/entities/EmployeeInvite" },
+      "description": "Pre-registered employee defaults configured by admins."
+    },
+    "/office_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/OfficeSettings" },
+      "description": "Office-wide shift schedule and grace period settings."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Admin role registry."
+    },
+    "/attendance_statuses/{statusId}": {
+      "schema": { "$ref": "#/entities/AttendanceStatus" },
+      "description": "Daily admin-assigned Absent and On Leave records per employee and date."
+    },
+    "/payslips/{payslipId}": {
+      "schema": { "$ref": "#/entities/Payslip" },
+      "description": "Employee payslips issued by admins and strictly isolated to owner (when issued) or admin."
+    },
+    "/staff_login_lookup/{username}": {
+      "schema": { "$ref": "#/entities/StaffLoginLookup" },
+      "description": "Non-PII username lookup for non-Gmail staff login routing."
+    },
+    "/staff_accounts/{username}": {
+      "schema": { "$ref": "#/entities/StaffAccount" },
+      "description": "Admin-only registry of non-Gmail staff accounts and password rotation versions."
+    },
+    "/auth_links/{authUid}": {
+      "schema": { "$ref": "#/entities/AuthLink" },
+      "description": "Maps a staff login Firebase Auth UID to its stable employee profile UID."
+    },
+    "/password_reset_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/PasswordResetRequest" },
+      "description": "Forgot-password requests submitted by staff for admin password reset."
+    }
+  }
+}

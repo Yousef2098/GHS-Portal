@@ -1,0 +1,698 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Helper Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidStaffUsername(username) {
+      return username is string && username.size() >= 3 && username.size() <= 40 && username.matches('^[a-z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerified() && request.auth.token.email in ['escariojosef20@gmail.com', 'cedintracare@gmail.com', 'hiballesjho@gmail.com'];
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isOwner(uid) {
+      return isVerified() && request.auth.uid == uid;
+    }
+
+    function isActiveStaffAuth() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/auth_links/$(request.auth.uid))
+        && get(/databases/$(database)/documents/auth_links/$(request.auth.uid)).data.status == 'active';
+    }
+
+    function isActiveStaffOwnerDoc(docData) {
+      return isActiveStaffAuth()
+        && ('authUid' in docData)
+        && docData.authUid == request.auth.uid;
+    }
+
+    function isAuthorizedEmployeeUid(empUid) {
+      return (isVerified() && empUid == request.auth.uid) || (
+        isActiveStaffAuth()
+        && exists(/databases/$(database)/documents/employees/$(empUid))
+        && ('authUid' in get(/databases/$(database)/documents/employees/$(empUid)).data)
+        && get(/databases/$(database)/documents/employees/$(empUid)).data.authUid == request.auth.uid
+      );
+    }
+
+    // --- Validation Blueprints ---
+    function isValidEmployee(data) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'email', 'employeeCode', 'department', 'jobTitle',
+          'shiftStart', 'currentStatus', 'activeLogId', 'lastClockInPcIso',
+          'lastClockInPcDisplay', 'lastClockOutPcIso', 'lastClockOutPcDisplay',
+          'lastPcTimezone', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'email', 'employeeCode', 'department', 'jobTitle',
+          'shiftStart', 'currentStatus', 'activeLogId', 'lastClockInPcIso',
+          'lastClockInPcDisplay', 'lastClockOutPcIso', 'lastClockOutPcDisplay',
+          'lastPcTimezone', 'lastLocationLabel', 'lastLocationLat', 'lastLocationLng',
+          'lastLocationAccuracyM', 'hasLastLocation', 'nameConfirmed',
+          'authUid', 'username', 'accountType', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 150
+        && data.employeeCode is string && data.employeeCode.size() >= 1 && data.employeeCode.size() <= 32
+        && data.department is string && data.department.size() >= 1 && data.department.size() <= 60
+        && data.jobTitle is string && data.jobTitle.size() >= 1 && data.jobTitle.size() <= 80
+        && data.shiftStart is string && data.shiftStart.size() == 5 && data.shiftStart.matches('^([01]\\d|2[0-3]):[0-5]\\d$')
+        && data.currentStatus in ['clocked_in', 'clocked_out']
+        && data.activeLogId is string && data.activeLogId.size() <= 128
+        && (data.activeLogId == '' || isValidId(data.activeLogId))
+        && data.lastClockInPcIso is string && data.lastClockInPcIso.size() <= 64
+        && data.lastClockInPcDisplay is string && data.lastClockInPcDisplay.size() <= 32
+        && data.lastClockOutPcIso is string && data.lastClockOutPcIso.size() <= 64
+        && data.lastClockOutPcDisplay is string && data.lastClockOutPcDisplay.size() <= 32
+        && data.lastPcTimezone is string && data.lastPcTimezone.size() <= 80
+        && (!('lastLocationLabel' in data) || (data.lastLocationLabel is string && data.lastLocationLabel.size() <= 180))
+        && (!('lastLocationLat' in data) || (data.lastLocationLat is number && data.lastLocationLat >= -90 && data.lastLocationLat <= 90))
+        && (!('lastLocationLng' in data) || (data.lastLocationLng is number && data.lastLocationLng >= -180 && data.lastLocationLng <= 180))
+        && (!('lastLocationAccuracyM' in data) || (data.lastLocationAccuracyM is number && data.lastLocationAccuracyM >= 0 && data.lastLocationAccuracyM <= 100000))
+        && (!('hasLastLocation' in data) || data.hasLastLocation is bool)
+        && (!('nameConfirmed' in data) || data.nameConfirmed is bool)
+        && (!('authUid' in data) || isValidId(data.authUid))
+        && (!('username' in data) || isValidStaffUsername(data.username))
+        && (!('accountType' in data) || data.accountType in ['google', 'staff'])
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTimeLog(data) {
+      return data.keys().hasAll([
+          'employeeUid', 'employeeName', 'employeeEmail', 'employeeCode', 'department',
+          'status', 'punctuality', 'pcDateKey', 'pcTimezone', 'pcTimeInIso',
+          'pcTimeInDisplay', 'pcTimeInMs', 'pcTimeOutIso', 'pcTimeOutDisplay',
+          'pcTimeOutMs', 'durationMinutes', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'employeeUid', 'employeeName', 'employeeEmail', 'employeeCode', 'department',
+          'status', 'punctuality', 'pcDateKey', 'pcTimezone', 'pcTimeInIso',
+          'pcTimeInDisplay', 'pcTimeInMs', 'pcTimeOutIso', 'pcTimeOutDisplay',
+          'pcTimeOutMs', 'durationMinutes', 'notes',
+          'locationInLabel', 'locationInLat', 'locationInLng', 'locationInAccuracyM', 'hasLocationIn',
+          'locationOutLabel', 'locationOutLat', 'locationOutLng', 'locationOutAccuracyM', 'hasLocationOut',
+          'authUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.employeeUid)
+        && data.employeeName is string && data.employeeName.size() >= 1 && data.employeeName.size() <= 100
+        && data.employeeEmail is string && data.employeeEmail.size() >= 3 && data.employeeEmail.size() <= 150
+        && data.employeeCode is string && data.employeeCode.size() >= 1 && data.employeeCode.size() <= 32
+        && data.department is string && data.department.size() >= 1 && data.department.size() <= 60
+        && data.status in ['clocked_in', 'clocked_out']
+        && data.punctuality in ['on_time', 'late']
+        && data.pcDateKey is string && data.pcDateKey.size() == 10 && data.pcDateKey.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.pcTimezone is string && data.pcTimezone.size() >= 1 && data.pcTimezone.size() <= 80
+        && data.pcTimeInIso is string && data.pcTimeInIso.size() >= 1 && data.pcTimeInIso.size() <= 64
+        && data.pcTimeInDisplay is string && data.pcTimeInDisplay.size() >= 1 && data.pcTimeInDisplay.size() <= 32
+        && data.pcTimeInMs is number && data.pcTimeInMs >= 0
+        && data.pcTimeOutIso is string && data.pcTimeOutIso.size() <= 64
+        && data.pcTimeOutDisplay is string && data.pcTimeOutDisplay.size() <= 32
+        && data.pcTimeOutMs is number && data.pcTimeOutMs >= 0
+        && data.durationMinutes is number && data.durationMinutes >= 0 && data.durationMinutes <= 14400
+        && data.notes is string && data.notes.size() <= 240
+        && (!('locationInLabel' in data) || (data.locationInLabel is string && data.locationInLabel.size() <= 180))
+        && (!('locationInLat' in data) || (data.locationInLat is number && data.locationInLat >= -90 && data.locationInLat <= 90))
+        && (!('locationInLng' in data) || (data.locationInLng is number && data.locationInLng >= -180 && data.locationInLng <= 180))
+        && (!('locationInAccuracyM' in data) || (data.locationInAccuracyM is number && data.locationInAccuracyM >= 0 && data.locationInAccuracyM <= 100000))
+        && (!('hasLocationIn' in data) || data.hasLocationIn is bool)
+        && (!('locationOutLabel' in data) || (data.locationOutLabel is string && data.locationOutLabel.size() <= 180))
+        && (!('locationOutLat' in data) || (data.locationOutLat is number && data.locationOutLat >= -90 && data.locationOutLat <= 90))
+        && (!('locationOutLng' in data) || (data.locationOutLng is number && data.locationOutLng >= -180 && data.locationOutLng <= 180))
+        && (!('locationOutAccuracyM' in data) || (data.locationOutAccuracyM is number && data.locationOutAccuracyM >= 0 && data.locationOutAccuracyM <= 100000))
+        && (!('hasLocationOut' in data) || data.hasLocationOut is bool)
+        && (!('authUid' in data) || isValidId(data.authUid))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmployeeInvite(data) {
+      return data.keys().hasAll([
+          'email', 'displayName', 'employeeCode', 'department', 'jobTitle',
+          'shiftStart', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'email', 'displayName', 'employeeCode', 'department', 'jobTitle',
+          'shiftStart', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 150
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && data.employeeCode is string && data.employeeCode.size() >= 1 && data.employeeCode.size() <= 32
+        && data.department is string && data.department.size() >= 1 && data.department.size() <= 60
+        && data.jobTitle is string && data.jobTitle.size() >= 1 && data.jobTitle.size() <= 80
+        && data.shiftStart is string && data.shiftStart.size() == 5 && data.shiftStart.matches('^([01]\\d|2[0-3]):[0-5]\\d$')
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOfficeSettings(data) {
+      return data.keys().hasAll(['officeName', 'defaultShiftStart', 'graceMinutes', 'updatedBy', 'updatedAt'])
+        && data.keys().hasOnly(['officeName', 'defaultShiftStart', 'graceMinutes', 'updatedBy', 'updatedAt'])
+        && data.officeName is string && data.officeName.size() >= 1 && data.officeName.size() <= 80
+        && data.defaultShiftStart is string && data.defaultShiftStart.size() == 5 && data.defaultShiftStart.matches('^([01]\\d|2[0-3]):[0-5]\\d$')
+        && data.graceMinutes is number && data.graceMinutes >= 0 && data.graceMinutes <= 120
+        && isValidId(data.updatedBy)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'grantedBy', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'grantedBy', 'createdAt'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 150
+        && isValidId(data.grantedBy)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAttendanceStatus(data) {
+      return data.keys().hasAll([
+          'dateKey', 'employeeUid', 'employeeName', 'employeeCode', 'department',
+          'status', 'reason', 'notes', 'markedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'dateKey', 'employeeUid', 'employeeName', 'employeeCode', 'department',
+          'status', 'reason', 'notes', 'markedBy', 'authUid', 'createdAt', 'updatedAt'
+        ])
+        && data.dateKey is string && data.dateKey.size() == 10 && data.dateKey.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && isValidId(data.employeeUid)
+        && data.employeeName is string && data.employeeName.size() >= 1 && data.employeeName.size() <= 100
+        && data.employeeCode is string && data.employeeCode.size() >= 1 && data.employeeCode.size() <= 32
+        && data.department is string && data.department.size() >= 1 && data.department.size() <= 60
+        && data.status in ['absent', 'leave']
+        && data.reason is string && data.reason.size() <= 80
+        && data.notes is string && data.notes.size() <= 240
+        && isValidId(data.markedBy)
+        && (!('authUid' in data) || isValidId(data.authUid))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPayslip(data) {
+      return data.keys().hasAll([
+          'employeeUid', 'employeeName', 'employeeEmail', 'employeeCode', 'department',
+          'jobTitle', 'payPeriodLabel', 'payPeriodStart', 'payPeriodEnd', 'payDate',
+          'currency', 'hourlyRate', 'regularHours', 'overtimeHours', 'basicPay',
+          'overtimePay', 'allowances', 'deductions', 'grossPay', 'netPay',
+          'status', 'notes', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'employeeUid', 'employeeName', 'employeeEmail', 'employeeCode', 'department',
+          'jobTitle', 'payPeriodLabel', 'payPeriodStart', 'payPeriodEnd', 'payDate',
+          'currency', 'hourlyRate', 'regularHours', 'overtimeHours', 'basicPay',
+          'overtimePay', 'allowances', 'deductions', 'grossPay', 'netPay',
+          'status', 'notes', 'createdBy', 'authUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.employeeUid)
+        && data.employeeName is string && data.employeeName.size() >= 1 && data.employeeName.size() <= 100
+        && data.employeeEmail is string && data.employeeEmail.size() >= 3 && data.employeeEmail.size() <= 150
+        && data.employeeCode is string && data.employeeCode.size() >= 1 && data.employeeCode.size() <= 32
+        && data.department is string && data.department.size() >= 1 && data.department.size() <= 60
+        && data.jobTitle is string && data.jobTitle.size() >= 1 && data.jobTitle.size() <= 80
+        && data.payPeriodLabel is string && data.payPeriodLabel.size() >= 1 && data.payPeriodLabel.size() <= 80
+        && data.payPeriodStart is string && data.payPeriodStart.size() == 10 && data.payPeriodStart.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.payPeriodEnd is string && data.payPeriodEnd.size() == 10 && data.payPeriodEnd.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.payDate is string && data.payDate.size() == 10 && data.payDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.currency in ['PHP', 'USD']
+        && data.hourlyRate is number && data.hourlyRate >= 0 && data.hourlyRate <= 1000000
+        && data.regularHours is number && data.regularHours >= 0 && data.regularHours <= 1000
+        && data.overtimeHours is number && data.overtimeHours >= 0 && data.overtimeHours <= 1000
+        && data.basicPay is number && data.basicPay >= 0 && data.basicPay <= 10000000
+        && data.overtimePay is number && data.overtimePay >= 0 && data.overtimePay <= 10000000
+        && data.allowances is number && data.allowances >= 0 && data.allowances <= 10000000
+        && data.deductions is number && data.deductions >= 0 && data.deductions <= 10000000
+        && data.grossPay is number && data.grossPay >= 0 && data.grossPay <= 20000000
+        && data.netPay is number && data.netPay >= 0 && data.netPay <= 20000000
+        && data.status in ['draft', 'issued']
+        && data.notes is string && data.notes.size() <= 240
+        && isValidId(data.createdBy)
+        && (!('authUid' in data) || isValidId(data.authUid))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStaffLoginLookup(data) {
+      return data.keys().hasAll(['username', 'authEmail', 'status', 'updatedAt'])
+        && data.keys().hasOnly(['username', 'authEmail', 'status', 'updatedAt'])
+        && isValidStaffUsername(data.username)
+        && data.authEmail is string && data.authEmail.size() >= 5 && data.authEmail.size() <= 150
+        && data.status in ['active', 'disabled']
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStaffAccount(data) {
+      return data.keys().hasAll([
+          'username', 'authEmail', 'authVersion', 'employeeUid', 'authUid',
+          'displayName', 'employeeCode', 'department', 'jobTitle', 'shiftStart',
+          'status', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'username', 'authEmail', 'authVersion', 'employeeUid', 'authUid',
+          'displayName', 'employeeCode', 'department', 'jobTitle', 'shiftStart',
+          'status', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidStaffUsername(data.username)
+        && data.authEmail is string && data.authEmail.size() >= 5 && data.authEmail.size() <= 150
+        && data.authVersion is number && data.authVersion >= 1 && data.authVersion <= 10000
+        && isValidId(data.employeeUid)
+        && isValidId(data.authUid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && data.employeeCode is string && data.employeeCode.size() >= 1 && data.employeeCode.size() <= 32
+        && data.department is string && data.department.size() >= 1 && data.department.size() <= 60
+        && data.jobTitle is string && data.jobTitle.size() >= 1 && data.jobTitle.size() <= 80
+        && data.shiftStart is string && data.shiftStart.size() == 5 && data.shiftStart.matches('^([01]\\d|2[0-3]):[0-5]\\d$')
+        && data.status in ['active', 'disabled']
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAuthLink(data) {
+      return data.keys().hasAll(['authUid', 'employeeUid', 'username', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['authUid', 'employeeUid', 'username', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(data.authUid)
+        && isValidId(data.employeeUid)
+        && isValidStaffUsername(data.username)
+        && data.status in ['active', 'disabled']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPasswordResetRequest(data) {
+      return data.keys().hasAll([
+          'username', 'requesterName', 'note', 'status', 'adminNote', 'resolvedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'username', 'requesterName', 'note', 'status', 'adminNote', 'resolvedBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidStaffUsername(data.username)
+        && data.requesterName is string && data.requesterName.size() <= 100
+        && data.note is string && data.note.size() <= 240
+        && data.status in ['pending', 'resolved', 'dismissed']
+        && data.adminNote is string && data.adminNote.size() <= 240
+        && data.resolvedBy is string && data.resolvedBy.size() <= 128
+        && (data.resolvedBy == '' || isValidId(data.resolvedBy))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // 1. Employees collection (PII isolated to owner, active linked staff user, or admin)
+    match /employees/{uid} {
+      allow get: if isValidId(uid) && (
+        isOwner(uid) || isAdmin() || (resource != null && isActiveStaffOwnerDoc(existing()))
+      );
+      allow list: if isAdmin();
+
+      allow create: if isValidId(uid)
+        && isValidEmployee(incoming())
+        && incoming().uid == uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() || (
+            isOwner(uid)
+            && incoming().email == request.auth.token.email
+            && incoming().currentStatus == 'clocked_out'
+            && incoming().activeLogId == ''
+          )
+        );
+
+      allow update: if isValidId(uid)
+        && isValidEmployee(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() || (
+            (isOwner(uid) || isActiveStaffOwnerDoc(existing()))
+            && (!('authUid' in existing()) || (('authUid' in incoming()) && incoming().authUid == existing().authUid))
+            && (
+              (
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'displayName', 'nameConfirmed', 'employeeCode', 'department', 'shiftStart', 'updatedAt'
+                ])
+                && incoming().displayName is string
+                && incoming().displayName.size() >= 2
+                && incoming().displayName.size() <= 100
+                && incoming().employeeCode is string
+                && incoming().employeeCode.size() >= 1
+                && incoming().employeeCode.size() <= 32
+                && incoming().department is string
+                && incoming().department.size() >= 1
+                && incoming().department.size() <= 60
+                && incoming().shiftStart is string
+                && incoming().shiftStart.size() == 5
+                && incoming().shiftStart.matches('^([01]\\d|2[0-3]):[0-5]\\d$')
+                && incoming().nameConfirmed == true
+              ) || (
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'currentStatus', 'activeLogId', 'lastClockInPcIso', 'lastClockInPcDisplay',
+                  'lastClockOutPcIso', 'lastClockOutPcDisplay', 'lastPcTimezone',
+                  'lastLocationLabel', 'lastLocationLat', 'lastLocationLng',
+                  'lastLocationAccuracyM', 'hasLastLocation', 'updatedAt'
+                ])
+                && (
+                  (
+                    existing().currentStatus == 'clocked_out'
+                    && incoming().currentStatus == 'clocked_in'
+                    && isValidId(incoming().activeLogId)
+                    && existsAfter(/databases/$(database)/documents/time_logs/$(incoming().activeLogId))
+                  ) || (
+                    existing().currentStatus == 'clocked_in'
+                    && isValidId(existing().activeLogId)
+                    && incoming().currentStatus == 'clocked_out'
+                    && incoming().activeLogId == ''
+                    && exists(/databases/$(database)/documents/time_logs/$(existing().activeLogId))
+                    && getAfter(/databases/$(database)/documents/time_logs/$(existing().activeLogId)).data.status == 'clocked_out'
+                  )
+                )
+              )
+            )
+          )
+        );
+
+      allow delete: if isValidId(uid) && isAdmin();
+    }
+
+    // 2. Time Logs collection (Employees can only clock in/out & read own logs)
+    match /time_logs/{logId} {
+      allow get: if isValidId(logId) && (
+        isAdmin()
+        || (isVerified() && existing().employeeUid == request.auth.uid)
+        || isActiveStaffOwnerDoc(existing())
+      );
+      allow list: if isAdmin()
+        || (isVerified() && resource.data.employeeUid == request.auth.uid)
+        || (isSignedIn() && ('authUid' in resource.data) && resource.data.authUid == request.auth.uid);
+
+      allow create: if isValidId(logId)
+        && isValidTimeLog(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() || (
+            isAuthorizedEmployeeUid(incoming().employeeUid)
+            && (isVerified() ? incoming().employeeEmail == request.auth.token.email : (('authUid' in incoming()) && incoming().authUid == request.auth.uid))
+            && incoming().status == 'clocked_in'
+            && incoming().pcTimeOutIso == ''
+            && incoming().pcTimeOutDisplay == ''
+            && incoming().pcTimeOutMs == 0
+            && incoming().durationMinutes == 0
+            && ('hasLocationIn' in incoming())
+            && incoming().hasLocationIn == true
+            && exists(/databases/$(database)/documents/employees/$(incoming().employeeUid))
+            && get(/databases/$(database)/documents/employees/$(incoming().employeeUid)).data.currentStatus == 'clocked_out'
+            && getAfter(/databases/$(database)/documents/employees/$(incoming().employeeUid)).data.currentStatus == 'clocked_in'
+            && getAfter(/databases/$(database)/documents/employees/$(incoming().employeeUid)).data.activeLogId == logId
+          )
+        );
+
+      allow update: if isValidId(logId)
+        && isValidTimeLog(incoming())
+        && incoming().employeeUid == existing().employeeUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() || (
+            isAuthorizedEmployeeUid(existing().employeeUid)
+            && (!('authUid' in existing()) || (('authUid' in incoming()) && incoming().authUid == existing().authUid))
+            && (
+              (
+                existing().status == 'clocked_in'
+                && incoming().status == 'clocked_out'
+                && incoming().pcTimeOutIso.size() >= 1
+                && incoming().pcTimeOutDisplay.size() >= 1
+                && incoming().pcTimeOutMs >= existing().pcTimeInMs
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'status', 'pcTimeOutIso', 'pcTimeOutDisplay', 'pcTimeOutMs',
+                  'durationMinutes', 'notes',
+                  'locationOutLabel', 'locationOutLat', 'locationOutLng',
+                  'locationOutAccuracyM', 'hasLocationOut', 'updatedAt'
+                ])
+                && exists(/databases/$(database)/documents/employees/$(existing().employeeUid))
+                && getAfter(/databases/$(database)/documents/employees/$(existing().employeeUid)).data.currentStatus == 'clocked_out'
+                && getAfter(/databases/$(database)/documents/employees/$(existing().employeeUid)).data.activeLogId == ''
+              ) || (
+                incoming().diff(existing()).affectedKeys().hasOnly(['notes', 'updatedAt'])
+              )
+            )
+          )
+        );
+
+      allow delete: if isValidId(logId) && isAdmin();
+    }
+
+    // 3. Employee Invites (Admin pre-registered Google employee profiles)
+    match /employee_invites/{inviteId} {
+      allow get: if isValidId(inviteId) && (
+        isAdmin() || (isVerified() && existing().email == request.auth.token.email)
+      );
+      allow list: if isAdmin() || (isVerified() && resource.data.email == request.auth.token.email);
+
+      allow create: if isValidId(inviteId)
+        && isAdmin()
+        && isValidEmployeeInvite(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(inviteId)
+        && isAdmin()
+        && isValidEmployeeInvite(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isValidId(inviteId) && isAdmin();
+    }
+
+    // 4. Office Settings (Singleton config readable by signed-in employees, writable by admins)
+    match /office_settings/{settingId} {
+      allow get: if isValidId(settingId) && (isVerified() || isActiveStaffAuth());
+      allow list: if isAdmin();
+
+      allow create: if isValidId(settingId)
+        && isAdmin()
+        && isValidOfficeSettings(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(settingId)
+        && isAdmin()
+        && isValidOfficeSettings(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isValidId(settingId) && isAdmin();
+    }
+
+    // 5. Admins collection
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isValidId(uid)
+        && isAdmin()
+        && isValidAdminUser(incoming())
+        && incoming().uid == uid
+        && incoming().grantedBy == request.auth.uid
+        && incoming().createdAt == request.time;
+
+      allow update: if isValidId(uid)
+        && isAdmin()
+        && isValidAdminUser(incoming())
+        && incoming().uid == existing().uid
+        && incoming().grantedBy == existing().grantedBy
+        && incoming().createdAt == existing().createdAt;
+
+      allow delete: if isValidId(uid) && isAdmin();
+    }
+
+    // 6. Daily Attendance Status Overrides (Absent / On Leave records managed by admins)
+    match /attendance_statuses/{statusId} {
+      allow get: if isValidId(statusId) && (
+        isAdmin()
+        || (isVerified() && existing().employeeUid == request.auth.uid)
+        || isActiveStaffOwnerDoc(existing())
+      );
+      allow list: if isAdmin()
+        || (isVerified() && resource.data.employeeUid == request.auth.uid)
+        || (isSignedIn() && ('authUid' in resource.data) && resource.data.authUid == request.auth.uid);
+
+      allow create: if isValidId(statusId)
+        && isAdmin()
+        && isValidAttendanceStatus(incoming())
+        && incoming().markedBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(statusId)
+        && isAdmin()
+        && isValidAttendanceStatus(incoming())
+        && incoming().dateKey == existing().dateKey
+        && incoming().employeeUid == existing().employeeUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().markedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isValidId(statusId) && isAdmin();
+    }
+
+    // 7. Payslips collection (PII strictly isolated to owner when issued, or admin)
+    match /payslips/{payslipId} {
+      allow get: if isValidId(payslipId) && (
+        isAdmin()
+        || (isVerified() && existing().employeeUid == request.auth.uid && existing().status == 'issued')
+        || (isActiveStaffOwnerDoc(existing()) && existing().status == 'issued')
+      );
+      allow list: if isAdmin()
+        || (isVerified() && resource.data.employeeUid == request.auth.uid && resource.data.status == 'issued')
+        || (isSignedIn() && ('authUid' in resource.data) && resource.data.authUid == request.auth.uid && resource.data.status == 'issued');
+
+      allow create: if isValidId(payslipId)
+        && isAdmin()
+        && isValidPayslip(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(payslipId)
+        && isAdmin()
+        && isValidPayslip(incoming())
+        && incoming().employeeUid == existing().employeeUid
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isValidId(payslipId) && isAdmin();
+    }
+
+    // 8. Staff Login Lookup (Non-PII username -> synthetic internal authEmail routing)
+    match /staff_login_lookup/{username} {
+      allow get: if isValidStaffUsername(username);
+      allow list: if isAdmin();
+
+      allow create: if isValidStaffUsername(username)
+        && isAdmin()
+        && isValidStaffLoginLookup(incoming())
+        && incoming().username == username
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidStaffUsername(username)
+        && isAdmin()
+        && isValidStaffLoginLookup(incoming())
+        && incoming().username == existing().username
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isValidStaffUsername(username) && isAdmin();
+    }
+
+    // 9. Staff Accounts Registry (Admin-only management of non-Gmail staff accounts)
+    match /staff_accounts/{username} {
+      allow get: if isValidStaffUsername(username) && isAdmin();
+      allow list: if isAdmin();
+
+      allow create: if isValidStaffUsername(username)
+        && isAdmin()
+        && isValidStaffAccount(incoming())
+        && incoming().username == username
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidStaffUsername(username)
+        && isAdmin()
+        && isValidStaffAccount(incoming())
+        && incoming().username == existing().username
+        && incoming().employeeUid == existing().employeeUid
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isValidStaffUsername(username) && isAdmin();
+    }
+
+    // 10. Auth Links (Maps a staff Firebase Auth UID to its stable employee document ID)
+    match /auth_links/{authUid} {
+      allow get: if isValidId(authUid) && (
+        isAdmin() || (isSignedIn() && request.auth.uid == authUid)
+      );
+      allow list: if isAdmin();
+
+      allow create: if isValidId(authUid)
+        && isAdmin()
+        && isValidAuthLink(incoming())
+        && incoming().authUid == authUid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(authUid)
+        && isAdmin()
+        && isValidAuthLink(incoming())
+        && incoming().authUid == existing().authUid
+        && incoming().employeeUid == existing().employeeUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isValidId(authUid) && isAdmin();
+    }
+
+    // 11. Password Reset Requests (Employees submit pending requests; Admins read & resolve)
+    match /password_reset_requests/{requestId} {
+      allow get: if isValidId(requestId) && isAdmin();
+      allow list: if isAdmin();
+
+      allow create: if isValidId(requestId)
+        && isValidPasswordResetRequest(incoming())
+        && incoming().status == 'pending'
+        && incoming().adminNote == ''
+        && incoming().resolvedBy == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/staff_login_lookup/$(incoming().username));
+
+      allow update: if isValidId(requestId)
+        && isAdmin()
+        && isValidPasswordResetRequest(incoming())
+        && incoming().username == existing().username
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isValidId(requestId) && isAdmin();
+    }
+  }
+}
