@@ -150,9 +150,25 @@ function PortalApp() {
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (error) {
-      setAuthError(
-        error instanceof Error ? error.message : 'Google sign-in was cancelled or failed.'
-      );
+      const code =
+        typeof error === 'object' && error !== null && 'code' in error
+          ? String((error as { code?: unknown }).code || '')
+          : '';
+      if (code === 'auth/unauthorized-domain') {
+        setAuthError(
+          `This domain (${window.location.hostname}) is not authorized for Google Sign-In yet. Add "${window.location.hostname}" in Firebase Console → Authentication → Settings → Authorized domains.`
+        );
+      } else if (code === 'auth/popup-blocked') {
+        setAuthError(
+          'Your browser blocked the Google Sign-In popup. Please allow popups for this site and try again.'
+        );
+      } else if (code === 'auth/popup-closed-by-user') {
+        setAuthError('Google Sign-In window was closed before completing sign-in.');
+      } else {
+        setAuthError(
+          error instanceof Error ? error.message : 'Google sign-in was cancelled or failed.'
+        );
+      }
     } finally {
       setSigningIn(false);
     }
