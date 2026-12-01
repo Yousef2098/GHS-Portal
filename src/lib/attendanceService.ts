@@ -1026,6 +1026,15 @@ export async function adminDeleteEmployeeAndAttendance(
         ),
       ]);
 
+      const resetSnap = employee.username
+        ? await getDocs(
+            query(
+              collection(db, 'password_reset_requests'),
+              where('username', '==', normalizeStaffUsername(employee.username))
+            )
+          )
+        : null;
+
     const refsToDelete: DocumentReference[] = [
       ...logsSnap.docs.map((d) => d.ref),
       ...statusesSnap.docs.map((d) => d.ref),
@@ -1033,12 +1042,14 @@ export async function adminDeleteEmployeeAndAttendance(
       ...overtimeSnap.docs.map((d) => d.ref),
       ...correctionsSnap.docs.map((d) => d.ref),
       ...activitySnap.docs.map((d) => d.ref),
+      ...(resetSnap ? resetSnap.docs.map((d) => d.ref) : []),
       doc(db, 'employees', employee.uid),
     ];
 
     if (employee.username) {
-      refsToDelete.push(doc(db, 'staff_login_lookup', employee.username));
-      refsToDelete.push(doc(db, 'staff_accounts', employee.username));
+      const cleanUser = normalizeStaffUsername(employee.username);
+      refsToDelete.push(doc(db, 'staff_login_lookup', cleanUser));
+      refsToDelete.push(doc(db, 'staff_accounts', cleanUser));
     }
     if (employee.authUid && employee.authUid !== 'DISABLED') {
       refsToDelete.push(doc(db, 'auth_links', employee.authUid));
@@ -1805,9 +1816,49 @@ export function generateReadableStaffPassword(): string {
   return `GHS#${suffix}`;
 }
 
-function buildSyntheticStaffEmail(username: string, version: number): string {
-  const v = Math.max(1, Math.floor(version));
-  return `${username}.v${v}@staff.myshift-ghs.local`;
+function buildSyntheticStaffEmail(username: string, version: number, uniqueTag?: string): string {
+  const v = Math.max(1, Math.min(10000, Math.floor(version)));
+  return uniqueTag
+    ? `${username}.v${v}.${uniqueTag}@staff.myshift-ghs.local`
+    : `${username}.v${v}@staff.myshift-ghs.local`;
+}
+
+async function provisionStaffAuthSlot(
+  username: string,
+  startingVersion: number,
+  password: string
+): Promise<{ authUid: string; authEmail: string; authVersion: number }> {
+  const provisionAuth = await getStaffProvisionAuth();
+  const baseVersion = Math.max(1, Math.min(9990, Math.floor(startingVersion)));
+
+  try {
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const version = baseVersion + attempt;
+      const uniqueTag =
+        attempt === 0
+          ? undefined
+          : `${Date.now().toString(36).slice(-4)}${Math.random().toString(36).slice(2, 5)}`;
+      const authEmail = buildSyntheticStaffEmail(username, version, uniqueTag);
+      try {
+        const cred = await createUserWithEmailAndPassword(provisionAuth, authEmail, password);
+        return { authUid: cred.user.uid, authEmail, authVersion: version };
+      } catch (err) {
+        const code =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code?: unknown }).code || '')
+            : '';
+        if (code === 'auth/email-already-in-use' && attempt < 4) {
+          continue;
+        }
+        throw err;
+      }
+    }
+    throw new Error('Unable to allocate a login slot for this username. Please try again.');
+  } catch (error) {
+    throw new Error(formatStaffAuthError(error));
+  } finally {
+    await signOut(provisionAuth).catch(() => {});
+  }
 }
 
 function formatStaffAuthError(error: unknown): string {
@@ -1975,22 +2026,20 @@ export async function adminCreateStaffAccount(
     throw new Error('Full Name and Employee Code are required.');
   }
 
-  const existingLookup = await getDoc(doc(db, 'staff_login_lookup', username));
+  const [existingLookup, existingAccount] = await Promise.all([
+    getDoc(doc(db, 'staff_login_lookup', username)),
+    getDoc(doc(db, 'staff_accounts', username)),
+  ]);
   if (existingLookup.exists()) {
     throw new Error(`Username "${username}" already exists. Choose a different username.`);
   }
-
-  const authEmail = buildSyntheticStaffEmail(username, 1);
-  const provisionAuth = await getStaffProvisionAuth();
-  let newAuthUid = '';
-  try {
-    const cred = await createUserWithEmailAndPassword(provisionAuth, authEmail, payload.password);
-    newAuthUid = cred.user.uid;
-  } catch (error) {
-    throw new Error(formatStaffAuthError(error));
-  } finally {
-    await signOut(provisionAuth).catch(() => {});
+  if (existingAccount.exists()) {
+    await deleteDoc(doc(db, 'staff_accounts', username)).catch(() => {});
   }
+
+  const provisioned = await provisionStaffAuthSlot(username, 1, payload.password);
+  const newAuthUid = provisioned.authUid;
+  const authEmail = provisioned.authEmail;
 
   const batch = writeBatch(db);
   batch.set(doc(db, 'staff_login_lookup', username), {
@@ -2003,7 +2052,7 @@ export async function adminCreateStaffAccount(
   batch.set(doc(db, 'staff_accounts', username), {
     username,
     authEmail,
-    authVersion: 1,
+    authVersion: provisioned.authVersion,
     employeeUid: newAuthUid,
     authUid: newAuthUid,
     displayName: cleanName,
@@ -2128,42 +2177,14 @@ export async function adminResetStaffPassword(
     throw new Error(`Staff account "${username}" was not found.`);
   }
   const account = accSnap.data() as StaffAccountRecord;
-  let nextVersion = (account.authVersion || 1) + 1;
-  let nextAuthEmail = buildSyntheticStaffEmail(username, nextVersion);
-
-  const provisionAuth = await getStaffProvisionAuth();
-  let nextAuthUid = '';
-  try {
-    try {
-      const cred = await createUserWithEmailAndPassword(
-        provisionAuth,
-        nextAuthEmail,
-        payload.newPassword
-      );
-      nextAuthUid = cred.user.uid;
-    } catch (firstErr) {
-      const errCode =
-        typeof firstErr === 'object' && firstErr !== null && 'code' in firstErr
-          ? String((firstErr as { code?: unknown }).code || '')
-          : '';
-      if (errCode === 'auth/email-already-in-use') {
-        nextVersion += 1;
-        nextAuthEmail = buildSyntheticStaffEmail(username, nextVersion);
-        const retryCred = await createUserWithEmailAndPassword(
-          provisionAuth,
-          nextAuthEmail,
-          payload.newPassword
-        );
-        nextAuthUid = retryCred.user.uid;
-      } else {
-        throw firstErr;
-      }
-    }
-  } catch (error) {
-    throw new Error(formatStaffAuthError(error));
-  } finally {
-    await signOut(provisionAuth).catch(() => {});
-  }
+  const provisioned = await provisionStaffAuthSlot(
+    username,
+    (account.authVersion || 1) + 1,
+    payload.newPassword
+  );
+  const nextVersion = provisioned.authVersion;
+  const nextAuthEmail = provisioned.authEmail;
+  const nextAuthUid = provisioned.authUid;
 
   try {
     const [
