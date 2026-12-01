@@ -806,7 +806,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             {activeTab === 'overtime' && 'Overtime Requests & Approvals'}
             {activeTab === 'activity' && 'System Activity Logs'}
             {activeTab === 'payslips' && 'Employee Payslips'}
-            {activeTab === 'accounts' && 'Employee Accounts (No Email Required)'}
+            {activeTab === 'accounts' && 'Employee Accounts'}
             {activeTab === 'settings' && 'Staff Directory & Office Settings'}
           </h1>
           <p className="mt-1 text-xs text-slate-500 font-mono tabular-nums">
@@ -1610,7 +1610,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           <section className="bg-white/92 backdrop-blur-md border border-slate-200 rounded-xl px-6 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
             <div>
               <h2 className="text-sm font-semibold text-slate-900">
-                Employee Accounts (No Email Required)
+                Employee Accounts
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
                 Create username &amp; password logins for employees or reset passwords from the
