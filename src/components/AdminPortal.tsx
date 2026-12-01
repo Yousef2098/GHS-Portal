@@ -76,6 +76,7 @@ export type AdminViewTab =
   | 'overtime'
   | 'activity'
   | 'payslips'
+  | 'accounts'
   | 'settings'
   | 'my_clock';
 
@@ -805,6 +806,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             {activeTab === 'overtime' && 'Overtime Requests & Approvals'}
             {activeTab === 'activity' && 'System Activity Logs'}
             {activeTab === 'payslips' && 'Employee Payslips'}
+            {activeTab === 'accounts' && 'Employee Accounts (No Email Required)'}
             {activeTab === 'settings' && 'Staff Directory & Office Settings'}
           </h1>
           <p className="mt-1 text-xs text-slate-500 font-mono tabular-nums">
@@ -891,13 +893,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               the employee.
             </span>
           </div>
-          {activeTab !== 'settings' && (
+          {activeTab !== 'accounts' && (
             <button
               type="button"
-              onClick={() => onChangeTab('settings')}
+              onClick={() => onChangeTab('accounts')}
               className="px-3 py-1.5 text-xs font-semibold text-amber-950 bg-amber-200/80 hover:bg-amber-300/80 rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
-              Review in Settings
+              Review in Accounts
             </button>
           )}
         </div>
@@ -1099,8 +1101,17 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 <Users className="w-8 h-8 text-slate-300 mx-auto mb-3" />
                 <p className="text-sm font-medium text-slate-900">No employees found</p>
                 <p className="text-xs text-slate-500 mt-1">
-                  Share the Employee Web Link above so staff can sign in and start punching in.
+                  Create employee username &amp; password accounts (no email required) in the
+                  Accounts tab.
                 </p>
+                <button
+                  type="button"
+                  onClick={() => onChangeTab('accounts')}
+                  className="mt-4 inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer"
+                >
+                  <UserPlus className="w-3.5 h-3.5" />
+                  Create Employee Account
+                </button>
               </div>
             ) : (
               <div className="overflow-x-auto">
@@ -1580,9 +1591,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         </div>
       )}
 
-      {/* VIEW 3: DIRECTORY & SETTINGS */}
-      {activeTab === 'settings' && (
-        <div key="admin-tab-settings" className="space-y-6 animate-ghs-panel">
+      {/* VIEW 2.8: EMPLOYEE ACCOUNTS (ADMIN-CREATED, NO EMAIL REQUIRED) */}
+      {activeTab === 'accounts' && (
+        <div key="admin-tab-accounts" className="space-y-6 animate-ghs-panel">
           <StaffAccountsManager
             adminUid={adminUid}
             staffAccounts={staffAccounts}
@@ -1590,6 +1601,32 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             defaultShiftStart={officeSettings.defaultShiftStart}
             onNotify={setBannerMessage}
           />
+        </div>
+      )}
+
+      {/* VIEW 3: DIRECTORY & SETTINGS */}
+      {activeTab === 'settings' && (
+        <div key="admin-tab-settings" className="space-y-6 animate-ghs-panel">
+          <section className="bg-white/92 backdrop-blur-md border border-slate-200 rounded-xl px-6 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900">
+                Employee Accounts (No Email Required)
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Create username &amp; password logins for employees or reset passwords from the
+                dedicated Accounts tab ({staffAccounts.length} active/managed account
+                {staffAccounts.length === 1 ? '' : 's'}).
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onChangeTab('accounts')}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <UserPlus className="w-3.5 h-3.5" />
+              Open Employee Accounts
+            </button>
+          </section>
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Left: Pre-Register Employee Directory */}

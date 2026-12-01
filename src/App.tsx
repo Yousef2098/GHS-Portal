@@ -16,7 +16,6 @@ import {
   checkIsAdmin,
   loadOfficeSettings,
   resolveEmployeeSessionProfile,
-  selfRegisterLocalStaffAccount,
   signInWithStaffCredentials,
 } from './lib/attendanceService';
 import { checkDesktopPcEnvironment } from './lib/deviceGuard';
@@ -180,18 +179,6 @@ function PortalApp() {
     await signInWithStaffCredentials(username, password);
   };
 
-  const handleLocalRegister = async (payload: {
-    username: string;
-    lastName: string;
-    firstName: string;
-    password: string;
-    department: string;
-    jobTitle: string;
-  }) => {
-    setAuthError(null);
-    await selfRegisterLocalStaffAccount(payload);
-  };
-
   const handleSignOut = async () => {
     await signOut(auth);
   };
@@ -273,7 +260,6 @@ function PortalApp() {
             portalHint={portalHint}
             onGoogleSignIn={handleGoogleSignIn}
             onStaffSignIn={handleStaffSignIn}
-            onLocalRegister={handleLocalRegister}
             signingIn={signingIn}
             errorMessage={authError}
           />
@@ -289,8 +275,9 @@ function PortalApp() {
                     { id: 'logs', label: 'Time Logs' },
                     { id: 'corrections', label: 'Corrections' },
                     { id: 'overtime', label: 'Overtime' },
-                    { id: 'activity', label: 'Activity Logs' },
+                    { id: 'activity', label: 'Activity' },
                     { id: 'payslips', label: 'Payslips' },
+                    { id: 'accounts', label: 'Accounts' },
                     { id: 'settings', label: 'Settings' },
                     { id: 'my_clock', label: 'My Clock' },
                   ]

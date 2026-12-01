@@ -72,15 +72,6 @@ service cloud.firestore {
       );
     }
 
-    function isSelfStaffCreate(username, authEmail) {
-      return isSignedIn()
-        && isValidStaffUsername(username)
-        && ('email' in request.auth.token)
-        && request.auth.token.email is string
-        && request.auth.token.email == authEmail
-        && authEmail == (username + '.v1@staff.myshift-ghs.local');
-    }
-
     // --- Validation Blueprints ---
     function isValidEmployee(data) {
       return data.keys().hasAll([
@@ -474,20 +465,6 @@ service cloud.firestore {
             && incoming().email == request.auth.token.email
             && incoming().currentStatus == 'clocked_out'
             && incoming().activeLogId == ''
-          ) || (
-            isSignedIn()
-            && uid == request.auth.uid
-            && ('authUid' in incoming())
-            && incoming().authUid == request.auth.uid
-            && ('accountType' in incoming())
-            && incoming().accountType == 'staff'
-            && ('username' in incoming())
-            && isSelfStaffCreate(incoming().username, incoming().email)
-            && incoming().currentStatus == 'clocked_out'
-            && incoming().activeLogId == ''
-            && existsAfter(/databases/$(database)/documents/auth_links/$(request.auth.uid))
-            && getAfter(/databases/$(database)/documents/auth_links/$(request.auth.uid)).data.username == incoming().username
-            && existsAfter(/databases/$(database)/documents/staff_accounts/$(incoming().username))
           )
         );
 
@@ -732,18 +709,10 @@ service cloud.firestore {
       allow list: if isAdmin();
 
       allow create: if isValidStaffUsername(username)
+        && isAdmin()
         && isValidStaffLoginLookup(incoming())
         && incoming().username == username
-        && incoming().updatedAt == request.time
-        && (
-          isAdmin() || (
-            isSelfStaffCreate(username, incoming().authEmail)
-            && incoming().status == 'active'
-            && existsAfter(/databases/$(database)/documents/staff_accounts/$(username))
-            && existsAfter(/databases/$(database)/documents/auth_links/$(request.auth.uid))
-            && existsAfter(/databases/$(database)/documents/employees/$(request.auth.uid))
-          )
-        );
+        && incoming().updatedAt == request.time;
 
       allow update: if isValidStaffUsername(username)
         && isAdmin()
@@ -754,29 +723,18 @@ service cloud.firestore {
       allow delete: if isValidStaffUsername(username) && isAdmin();
     }
 
-    // 9. Staff Accounts Registry (Admin-only management of non-Gmail staff accounts)
+    // 9. Staff Accounts Registry (Admin-only management of non-email staff accounts)
     match /staff_accounts/{username} {
       allow get: if isValidStaffUsername(username) && isAdmin();
       allow list: if isAdmin();
 
       allow create: if isValidStaffUsername(username)
+        && isAdmin()
         && isValidStaffAccount(incoming())
         && incoming().username == username
+        && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time
-        && (
-          (isAdmin() && incoming().createdBy == request.auth.uid) || (
-            isSelfStaffCreate(username, incoming().authEmail)
-            && incoming().authVersion == 1
-            && incoming().employeeUid == request.auth.uid
-            && incoming().authUid == request.auth.uid
-            && incoming().createdBy == request.auth.uid
-            && incoming().status == 'active'
-            && existsAfter(/databases/$(database)/documents/staff_login_lookup/$(username))
-            && existsAfter(/databases/$(database)/documents/auth_links/$(request.auth.uid))
-            && existsAfter(/databases/$(database)/documents/employees/$(request.auth.uid))
-          )
-        );
+        && incoming().updatedAt == request.time;
 
       allow update: if isValidStaffUsername(username)
         && isAdmin()
@@ -798,22 +756,11 @@ service cloud.firestore {
       allow list: if isAdmin();
 
       allow create: if isValidId(authUid)
+        && isAdmin()
         && isValidAuthLink(incoming())
         && incoming().authUid == authUid
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time
-        && (
-          isAdmin() || (
-            isSignedIn()
-            && authUid == request.auth.uid
-            && incoming().employeeUid == request.auth.uid
-            && incoming().status == 'active'
-            && isSelfStaffCreate(incoming().username, request.auth.token.email)
-            && existsAfter(/databases/$(database)/documents/staff_accounts/$(incoming().username))
-            && getAfter(/databases/$(database)/documents/staff_accounts/$(incoming().username)).data.authUid == request.auth.uid
-            && existsAfter(/databases/$(database)/documents/employees/$(request.auth.uid))
-          )
-        );
+        && incoming().updatedAt == request.time;
 
       allow update: if isValidId(authUid)
         && isAdmin()

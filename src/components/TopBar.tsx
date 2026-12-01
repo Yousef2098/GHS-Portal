@@ -60,7 +60,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         <nav
           ref={navRef}
           aria-label="Primary"
-          className="relative hidden md:flex items-center gap-5 text-xs lg:text-sm font-medium"
+          className="relative hidden md:flex items-center gap-3.5 xl:gap-5 text-xs lg:text-sm font-medium"
         >
           {navItems.map((item) => {
             const isActive = item.id === activeNavId;
