@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Calculator,
   Check,
@@ -45,10 +45,14 @@ import {
   adminDeleteTimeLog,
   adminForceClockOut,
   adminSaveOfficeSettings,
+  adminSyncAccountsFromServer,
   adminUpdateEmployeeInvite,
   adminUpdateEmployeeProfile,
   adminUpdateTimeLog,
   exportLogsToCsv,
+  sortEmployeeInvites,
+  sortEmployees,
+  sortStaffAccounts,
 } from '@/src/lib/attendanceService';
 import { OperationType, auth, db, handleFirestoreError } from '@/src/lib/firebase';
 import { formatMapsHref } from '@/src/lib/location';
@@ -110,6 +114,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [loadingActivity, setLoadingActivity] = useState(true);
   const [staffAccounts, setStaffAccounts] = useState<StaffAccountRecord[]>([]);
   const [passwordResetRequests, setPasswordResetRequests] = useState<PasswordResetRequestRecord[]>([]);
+  const [syncingAccounts, setSyncingAccounts] = useState(false);
+  const initialStaffLoadedRef = useRef(false);
+  const knownStaffUsernamesRef = useRef<Set<string>>(new Set());
   const [loadingEmployees, setLoadingEmployees] = useState(true);
   const [loadingLogs, setLoadingLogs] = useState(true);
   const [adminEmployeeTab, setAdminEmployeeTab] = useState<EmployeePortalTab>('clock');
@@ -202,13 +209,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     });
   }, [officeSettings]);
 
-  // Real-time stream of ALL employees
+  // Real-time stream of ALL employees (client-sorted so no docs are filtered by index)
   useEffect(() => {
-    const empQuery = query(collection(db, 'employees'), orderBy('displayName', 'asc'));
     const unsubscribe = onSnapshot(
-      empQuery,
+      collection(db, 'employees'),
       (snapshot) => {
-        setEmployees(snapshot.docs.map((d) => d.data() as EmployeeRecord));
+        setEmployees(sortEmployees(snapshot.docs.map((d) => d.data() as EmployeeRecord)));
         setLoadingEmployees(false);
       },
       (error) => {
@@ -247,19 +253,17 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
   // Real-time stream of pre-registered employee invites
   useEffect(() => {
-    const invQuery = query(
-      collection(db, 'employee_invites'),
-      orderBy('createdAt', 'desc'),
-      limit(200)
-    );
+    const invQuery = query(collection(db, 'employee_invites'), limit(200));
     const unsubscribe = onSnapshot(
       invQuery,
       (snapshot) => {
         setInvites(
-          snapshot.docs.map((d) => ({
-            id: d.id,
-            ...(d.data() as Omit<EmployeeInviteRecord, 'id'>),
-          }))
+          sortEmployeeInvites(
+            snapshot.docs.map((d) => ({
+              id: d.id,
+              ...(d.data() as Omit<EmployeeInviteRecord, 'id'>),
+            }))
+          )
         );
       },
       (error) => {
@@ -317,36 +321,61 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     return () => unsubscribe();
   }, []);
 
-  // Real-time stream of non-Gmail staff login accounts
+  // Real-time stream of non-Gmail staff login accounts across ALL admins
   useEffect(() => {
-    const staffQuery = query(collection(db, 'staff_accounts'), orderBy('createdAt', 'desc'));
     const unsubscribe = onSnapshot(
-      staffQuery,
+      collection(db, 'staff_accounts'),
       (snapshot) => {
-        setStaffAccounts(snapshot.docs.map((d) => d.data() as StaffAccountRecord));
+        const nextAccounts = sortStaffAccounts(
+          snapshot.docs.map((d) => d.data() as StaffAccountRecord)
+        );
+        const nextSet = new Set(nextAccounts.map((acc) => acc.username));
+
+        if (!initialStaffLoadedRef.current) {
+          initialStaffLoadedRef.current = true;
+          knownStaffUsernamesRef.current = nextSet;
+        } else {
+          const addedByOtherAdmin = nextAccounts.filter(
+            (acc) =>
+              !knownStaffUsernamesRef.current.has(acc.username) && acc.createdBy !== adminUid
+          );
+          knownStaffUsernamesRef.current = nextSet;
+          if (addedByOtherAdmin.length > 0) {
+            const labels = addedByOtherAdmin
+              .slice(0, 3)
+              .map((a) => `${a.displayName} (@${a.username})`)
+              .join(', ');
+            setBannerMessage({
+              type: 'success',
+              text: `Synced ${addedByOtherAdmin.length} new employee account${
+                addedByOtherAdmin.length === 1 ? '' : 's'
+              } created by another Admin: ${labels}${addedByOtherAdmin.length > 3 ? '…' : ''}.`,
+            });
+          }
+        }
+
+        setStaffAccounts(nextAccounts);
       },
       (error) => {
         handleFirestoreError(error, OperationType.LIST, 'staff_accounts');
       }
     );
     return () => unsubscribe();
-  }, []);
+  }, [adminUid]);
 
   // Real-time stream of employee forgot-password requests
   useEffect(() => {
-    const resetQuery = query(
-      collection(db, 'password_reset_requests'),
-      orderBy('createdAt', 'desc'),
-      limit(100)
-    );
+    const resetQuery = query(collection(db, 'password_reset_requests'), limit(100));
     const unsubscribe = onSnapshot(
       resetQuery,
       (snapshot) => {
         setPasswordResetRequests(
-          snapshot.docs.map((d) => ({
-            id: d.id,
-            ...(d.data() as Omit<PasswordResetRequestRecord, 'id'>),
-          }))
+          snapshot.docs
+            .map((d) => ({
+              id: d.id,
+              ...(d.data() as Omit<PasswordResetRequestRecord, 'id'>),
+            }))
+            .sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0))
         );
       },
       (error) => {
@@ -355,6 +384,86 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     );
     return () => unsubscribe();
   }, []);
+
+  const handleSyncAccounts = useCallback(
+    async (silent = false) => {
+      setSyncingAccounts(true);
+      try {
+        const res = await adminSyncAccountsFromServer();
+        const prevSet = knownStaffUsernamesRef.current;
+        const addedByOtherAdmin = initialStaffLoadedRef.current
+          ? res.staffAccounts.filter(
+              (acc) => !prevSet.has(acc.username) && acc.createdBy !== adminUid
+            )
+          : [];
+        knownStaffUsernamesRef.current = new Set(res.staffAccounts.map((a) => a.username));
+        initialStaffLoadedRef.current = true;
+
+        setStaffAccounts(res.staffAccounts);
+        setEmployees(res.employees);
+        setInvites(res.invites);
+        setPasswordResetRequests(res.passwordResetRequests);
+
+        if (!silent) {
+          setBannerMessage({
+            type: 'success',
+            text: `Synced ${res.staffAccounts.length} employee account${
+              res.staffAccounts.length === 1 ? '' : 's'
+            } and ${res.employees.length} roster profile${
+              res.employees.length === 1 ? '' : 's'
+            } from server${res.repairedCount > 0 ? ` (${res.repairedCount} profile synced)` : ''}.`,
+          });
+        } else if (addedByOtherAdmin.length > 0) {
+          const labels = addedByOtherAdmin
+            .slice(0, 3)
+            .map((a) => `${a.displayName} (@${a.username})`)
+            .join(', ');
+          setBannerMessage({
+            type: 'success',
+            text: `Synced ${addedByOtherAdmin.length} new employee account${
+              addedByOtherAdmin.length === 1 ? '' : 's'
+            } created by another Admin: ${labels}${addedByOtherAdmin.length > 3 ? '…' : ''}.`,
+          });
+        }
+      } catch (error) {
+        if (!silent) {
+          setBannerMessage({
+            type: 'error',
+            text: error instanceof Error ? error.message : 'Unable to sync accounts from server.',
+          });
+        }
+      } finally {
+        setSyncingAccounts(false);
+      }
+    },
+    [adminUid]
+  );
+
+  // Pull fresh accounts from server when returning to browser tab or switching to account-related views
+  useEffect(() => {
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void handleSyncAccounts(true);
+      }
+    };
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    return () => {
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+    };
+  }, [handleSyncAccounts]);
+
+  useEffect(() => {
+    if (
+      activeTab === 'accounts' ||
+      activeTab === 'dashboard' ||
+      activeTab === 'live' ||
+      activeTab === 'settings'
+    ) {
+      void handleSyncAccounts(true);
+    }
+  }, [activeTab, handleSyncAccounts]);
 
   // Real-time stream of ALL employee overtime requests (Admin approval queue)
   useEffect(() => {
@@ -1596,9 +1705,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         <div key="admin-tab-accounts" className="space-y-6 animate-ghs-panel">
           <StaffAccountsManager
             adminUid={adminUid}
+            employees={employees}
             staffAccounts={staffAccounts}
             passwordResetRequests={passwordResetRequests}
             defaultShiftStart={officeSettings.defaultShiftStart}
+            syncingAccounts={syncingAccounts}
+            onSyncAccounts={() => handleSyncAccounts(false)}
             onNotify={setBannerMessage}
           />
         </div>

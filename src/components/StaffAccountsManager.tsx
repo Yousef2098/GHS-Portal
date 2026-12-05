@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   Check,
@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import {
   BLUEPRINT_LIMITS,
+  EmployeeRecord,
   PasswordResetRequestRecord,
   StaffAccountRecord,
 } from '@/src/lib/blueprint';
@@ -33,9 +34,12 @@ import {
 
 interface StaffAccountsManagerProps {
   adminUid: string;
+  employees: EmployeeRecord[];
   staffAccounts: StaffAccountRecord[];
   passwordResetRequests: PasswordResetRequestRecord[];
   defaultShiftStart: string;
+  syncingAccounts?: boolean;
+  onSyncAccounts?: () => Promise<void>;
   onNotify: (msg: { type: 'success' | 'error'; text: string }) => void;
 }
 
@@ -63,9 +67,12 @@ function suggestNextEmployeeCode(accounts: StaffAccountRecord[]): string {
 
 export const StaffAccountsManager: React.FC<StaffAccountsManagerProps> = ({
   adminUid,
+  employees,
   staffAccounts,
   passwordResetRequests,
   defaultShiftStart,
+  syncingAccounts = false,
+  onSyncAccounts,
   onNotify,
 }) => {
   // Create Employee Account Form State (No Email Required)
@@ -122,6 +129,12 @@ export const StaffAccountsManager: React.FC<StaffAccountsManagerProps> = ({
     ? employeeCode
     : employeeCode || suggestNextEmployeeCode(staffAccounts);
 
+  useEffect(() => {
+    if (!employeeCodeEdited) {
+      setEmployeeCode(suggestNextEmployeeCode(staffAccounts));
+    }
+  }, [staffAccounts, employeeCodeEdited]);
+
   const updateNameAndSuggestedUsername = (nextLast: string, nextFirst: string) => {
     setLastName(nextLast);
     setFirstName(nextFirst);
@@ -159,6 +172,14 @@ export const StaffAccountsManager: React.FC<StaffAccountsManagerProps> = ({
     }
     return map;
   }, [staffAccounts]);
+
+  const employeeByUid = useMemo(() => {
+    const map = new Map<string, EmployeeRecord>();
+    for (const emp of employees) {
+      map.set(emp.uid, emp);
+    }
+    return map;
+  }, [employees]);
 
   const handleCopyCredentials = async (creds: TransientCredentials) => {
     const sharedOrigin = window.location.origin.replace('://ais-dev-', '://ais-pre-');
@@ -791,16 +812,29 @@ export const StaffAccountsManager: React.FC<StaffAccountsManagerProps> = ({
               </p>
             </div>
 
-            {staffAccounts.length > 0 && (
-              <input
-                type="text"
-                value={accountSearch}
-                onChange={(e) => setAccountSearch(e.target.value)}
-                placeholder="Search username or name..."
-                aria-label="Search employee accounts"
-                className="px-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-slate-900"
-              />
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {staffAccounts.length > 0 && (
+                <input
+                  type="text"
+                  value={accountSearch}
+                  onChange={(e) => setAccountSearch(e.target.value)}
+                  placeholder="Search username or name..."
+                  aria-label="Search employee accounts"
+                  className="px-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-slate-900"
+                />
+              )}
+              {onSyncAccounts && (
+                <button
+                  type="button"
+                  onClick={() => void onSyncAccounts()}
+                  disabled={syncingAccounts}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${syncingAccounts ? 'animate-spin' : ''}`} />
+                  {syncingAccounts ? 'Syncing...' : 'Sync Accounts'}
+                </button>
+              )}
+            </div>
           </div>
 
           {filteredAccounts.length === 0 ? (
@@ -849,6 +883,15 @@ export const StaffAccountsManager: React.FC<StaffAccountsManagerProps> = ({
                       <p className="text-xs text-slate-500 font-mono">
                         {acc.employeeCode} · {acc.department} · {acc.jobTitle} · Shift{' '}
                         {acc.shiftStart}
+                      </p>
+                      <p className="text-[11px] text-slate-400">
+                        {acc.createdBy === adminUid
+                          ? 'Added by You'
+                          : `Synced · Added by ${
+                              employeeByUid.get(acc.createdBy)?.displayName ||
+                              employeeByUid.get(acc.createdBy)?.email ||
+                              'Another Admin'
+                            }`}
                       </p>
                     </div>
 

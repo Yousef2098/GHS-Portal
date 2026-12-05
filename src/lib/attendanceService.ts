@@ -11,6 +11,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  getDocsFromServer,
   limit,
   query,
   serverTimestamp,
@@ -33,6 +34,7 @@ import {
   EmployeeRecord,
   OfficeSettingsRecord,
   OvertimeRequestRecord,
+  PasswordResetRequestRecord,
   PayslipCurrency,
   PayslipRecord,
   PayslipStatus,
@@ -3215,3 +3217,121 @@ export function exportActivityLogsToCsv(
   document.body.removeChild(anchor);
   URL.revokeObjectURL(url);
 }
+
+export function sortStaffAccounts(items: StaffAccountRecord[]): StaffAccountRecord[] {
+  return [...items].sort((a, b) => {
+    const aMs = a.createdAt?.toMillis?.() || a.updatedAt?.toMillis?.() || 0;
+    const bMs = b.createdAt?.toMillis?.() || b.updatedAt?.toMillis?.() || 0;
+    if (bMs !== aMs) return bMs - aMs;
+    return (a.username || '').localeCompare(b.username || '');
+  });
+}
+
+export function sortEmployees(items: EmployeeRecord[]): EmployeeRecord[] {
+  return [...items].sort((a, b) =>
+    (a.displayName || '').localeCompare(b.displayName || '', undefined, { sensitivity: 'base' })
+  );
+}
+
+export function sortEmployeeInvites(items: EmployeeInviteRecord[]): EmployeeInviteRecord[] {
+  return [...items].sort((a, b) => {
+    const aMs = a.createdAt?.toMillis?.() || a.updatedAt?.toMillis?.() || 0;
+    const bMs = b.createdAt?.toMillis?.() || b.updatedAt?.toMillis?.() || 0;
+    if (bMs !== aMs) return bMs - aMs;
+    return (a.displayName || '').localeCompare(b.displayName || '');
+  });
+}
+
+export interface SyncedAdminAccountsResult {
+  staffAccounts: StaffAccountRecord[];
+  employees: EmployeeRecord[];
+  invites: EmployeeInviteRecord[];
+  passwordResetRequests: PasswordResetRequestRecord[];
+  repairedCount: number;
+}
+
+export async function adminSyncAccountsFromServer(): Promise<SyncedAdminAccountsResult> {
+  try {
+    const [staffSnap, empSnap, inviteSnap, resetSnap] = await Promise.all([
+      getDocsFromServer(collection(db, 'staff_accounts')),
+      getDocsFromServer(collection(db, 'employees')),
+      getDocsFromServer(query(collection(db, 'employee_invites'), limit(200))),
+      getDocsFromServer(query(collection(db, 'password_reset_requests'), limit(100))),
+    ]);
+
+    const staffAccounts = sortStaffAccounts(
+      staffSnap.docs.map((d) => d.data() as StaffAccountRecord)
+    );
+    let employees = empSnap.docs.map((d) => d.data() as EmployeeRecord);
+    const empByUid = new Map(employees.map((e) => [e.uid, e]));
+
+    // Reconcile any staff_accounts created by another admin that may be missing an employee roster profile
+    const repairMutations: BatchMutation[] = [];
+    for (const acc of staffAccounts) {
+      if (!empByUid.has(acc.employeeUid)) {
+        repairMutations.push({
+          type: 'set',
+          ref: doc(db, 'employees', acc.employeeUid),
+          data: {
+            uid: acc.employeeUid,
+            authUid: acc.status === 'active' ? acc.authUid : 'DISABLED',
+            username: acc.username,
+            accountType: 'staff',
+            displayName: clampString(acc.displayName, BLUEPRINT_LIMITS.DISPLAY_NAME_MAX, 'Employee'),
+            email: clampString(acc.authEmail, BLUEPRINT_LIMITS.EMAIL_MAX, 'staff@myshift-ghs.local'),
+            employeeCode: clampString(acc.employeeCode, BLUEPRINT_LIMITS.EMPLOYEE_CODE_MAX, 'EMP'),
+            department: clampString(acc.department, BLUEPRINT_LIMITS.DEPARTMENT_MAX, 'Operations'),
+            jobTitle: clampString(acc.jobTitle, BLUEPRINT_LIMITS.JOB_TITLE_MAX, 'Staff Member'),
+            shiftStart: normalizeShiftStart(acc.shiftStart, '09:00'),
+            currentStatus: 'clocked_out',
+            activeLogId: '',
+            lastClockInPcIso: '',
+            lastClockInPcDisplay: '',
+            lastClockOutPcIso: '',
+            lastClockOutPcDisplay: '',
+            lastPcTimezone: getPcClockSnapshot().timezone,
+            lastLocationLabel: '',
+            lastLocationLat: 0,
+            lastLocationLng: 0,
+            lastLocationAccuracyM: 0,
+            hasLastLocation: false,
+            nameConfirmed: true,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          },
+        });
+      }
+    }
+
+    if (repairMutations.length > 0) {
+      await commitMutationsInChunks(repairMutations);
+      const refreshedEmpSnap = await getDocsFromServer(collection(db, 'employees'));
+      employees = refreshedEmpSnap.docs.map((d) => d.data() as EmployeeRecord);
+    }
+
+    const invites = sortEmployeeInvites(
+      inviteSnap.docs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<EmployeeInviteRecord, 'id'>),
+      }))
+    );
+
+    const passwordResetRequests = resetSnap.docs
+      .map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<PasswordResetRequestRecord, 'id'>),
+      }))
+      .sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0));
+
+    return {
+      staffAccounts,
+      employees: sortEmployees(employees),
+      invites,
+      passwordResetRequests,
+      repairedCount: repairMutations.length,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'staff_accounts');
+  }
+}
+
