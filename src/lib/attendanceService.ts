@@ -420,19 +420,16 @@ export async function clockInEmployee(
   if (employee.currentStatus === 'clocked_in') {
     throw new Error('You are already clocked in.');
   }
-  if (!location?.hasLocation) {
-    throw new Error('Location must be enabled before you can Time In.');
-  }
 
   const pc = getPcClockSnapshot();
   const logId = generateSafeId('log');
   const punctuality = computePunctuality(pc.date, employee.shiftStart, settings.graceMinutes);
   const cleanNotes = clampString(notes, BLUEPRINT_LIMITS.NOTES_MAX, '');
-  const locLabel = clampString(location.label || '', BLUEPRINT_LIMITS.LOCATION_LABEL_MAX, '');
-  const locLat = location.lat;
-  const locLng = location.lng;
-  const locAcc = location.accuracyM;
-  const hasLoc = true;
+  const locLabel = clampString(location?.label || '', BLUEPRINT_LIMITS.LOCATION_LABEL_MAX, '');
+  const locLat = location?.hasLocation ? location.lat : 0;
+  const locLng = location?.hasLocation ? location.lng : 0;
+  const locAcc = location?.hasLocation ? location.accuracyM : 0;
+  const hasLoc = Boolean(location?.hasLocation);
 
   const batch = writeBatch(db);
   const logRef = doc(db, 'time_logs', logId);
@@ -490,7 +487,7 @@ export async function clockInEmployee(
     void recordEmployeeActivity(employee, {
       action: 'Time In',
       category: 'attendance',
-      details: `Timed in at ${pc.timeDisplay} (${punctuality === 'late' ? 'Late' : 'On Time'}) from ${locLabel || 'office PC'}.`,
+      details: `Timed in at ${pc.timeDisplay} (${punctuality === 'late' ? 'Late' : 'On Time'})${locLabel ? ` from ${locLabel}` : ''}.`,
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `time_logs/${logId}`);

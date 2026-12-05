@@ -145,7 +145,7 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
 
   const [currentLocation, setCurrentLocation] = useState<CapturedLocation | null>(null);
-  const [locating, setLocating] = useState(true);
+  const [locating, setLocating] = useState(false);
 
   const [editingProfile, setEditingProfile] = useState(false);
   const [profileForm, setProfileForm] = useState({
@@ -192,7 +192,24 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
   }, []);
 
   useEffect(() => {
-    void refreshLocation();
+    // Only auto-capture if location permission was already granted; skip prompting during testing
+    let cancelled = false;
+    const checkGrantedLocation = async () => {
+      try {
+        if (navigator.permissions?.query) {
+          const perm = await navigator.permissions.query({ name: 'geolocation' });
+          if (!cancelled && perm.state === 'granted') {
+            await refreshLocation();
+          }
+        }
+      } catch {
+        // Ignore permissions API errors
+      }
+    };
+    void checkGrantedLocation();
+    return () => {
+      cancelled = true;
+    };
   }, [refreshLocation]);
 
   // Live subscription to this employee's profile & status
@@ -509,11 +526,7 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
         throw new Error('Please add and save your complete full name before timing in.');
       }
 
-      const freshLocation = await refreshLocation();
-      const punchLocation =
-        freshLocation.hasLocation || !currentLocation?.hasLocation
-          ? freshLocation
-          : currentLocation;
+      const punchLocation = currentLocation?.hasLocation ? currentLocation : undefined;
 
       if (employee.currentStatus === 'clocked_in') {
         if (!activeLog) {
@@ -523,21 +536,18 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
         setNoteInput('');
         setFeedback({
           type: 'success',
-          text: punchLocation.hasLocation
+          text: punchLocation?.hasLocation
             ? `Timed out at ${pcClock.timeDisplay} from ${punchLocation.label} and synced to Admin Portal.`
             : `Timed out at ${pcClock.timeDisplay} and synced to Admin Portal.`,
         });
       } else {
-        if (!punchLocation.hasLocation) {
-          throw new Error(
-            'Location must be enabled before you can Time In. Please allow location access and try again.'
-          );
-        }
         await clockInEmployee(employee, officeSettings, noteInput, punchLocation);
         setNoteInput('');
         setFeedback({
           type: 'success',
-          text: `Timed in at ${pcClock.timeDisplay} from ${punchLocation.label} and synced to Admin Portal.`,
+          text: punchLocation?.hasLocation
+            ? `Timed in at ${pcClock.timeDisplay} from ${punchLocation.label} and synced to Admin Portal.`
+            : `Timed in at ${pcClock.timeDisplay} and synced to Admin Portal.`,
         });
       }
     } catch (error) {
@@ -724,9 +734,7 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
   const isClockedIn = employee.currentStatus === 'clocked_in';
   const needsNameConfirmation = employee.nameConfirmed !== true;
   const showProfileForm = needsNameConfirmation || editingProfile;
-  const isLocationReady = Boolean(currentLocation?.hasLocation);
-  const canTimeIn =
-    !isClockedIn && !needsNameConfirmation && isLocationReady && !locating && !submitting;
+  const canTimeIn = !isClockedIn && !needsNameConfirmation && !submitting;
 
   return (
     <div className="max-w-[1200px] mx-auto px-6 py-8 space-y-8">
@@ -1034,17 +1042,17 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                   )}
                 </div>
 
-                {/* Live Location Status & Sync */}
+                {/* Location Status (Optional for Testing) */}
                 <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs">
                   <div className="flex items-start gap-2 min-w-0 flex-1">
-                    <MapPin className="w-3.5 h-3.5 text-slate-500 mt-0.5 shrink-0" />
+                    <MapPin className="w-3.5 h-3.5 text-slate-400 mt-0.5 shrink-0" />
                     <div className="min-w-0">
-                      <p className="text-slate-700 font-medium truncate">
+                      <p className="text-slate-600 font-medium truncate">
                         {locating
                           ? 'Detecting current location...'
                           : currentLocation?.hasLocation
                             ? currentLocation.label
-                            : currentLocation?.label || 'Location not enabled'}
+                            : 'Location check disabled (testing mode)'}
                       </p>
                       {!locating && currentLocation?.hasLocation && (
                         <p className="text-slate-500 font-mono tabular-nums mt-0.5">
@@ -1063,11 +1071,6 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                           </a>
                         </p>
                       )}
-                      {!locating && currentLocation?.status === 'denied' && (
-                        <p className="text-amber-700 mt-0.5">
-                          Allow browser location access so your office punch records where you synced.
-                        </p>
-                      )}
                     </div>
                   </div>
 
@@ -1075,10 +1078,10 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                     type="button"
                     onClick={() => void refreshLocation()}
                     disabled={locating}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <RefreshCw className={`w-3 h-3 ${locating ? 'animate-spin' : ''}`} />
-                    {currentLocation?.hasLocation ? 'Refresh Location' : 'Enable Location'}
+                    {currentLocation?.hasLocation ? 'Refresh Location' : 'Capture Location (Optional)'}
                   </button>
                 </div>
               </div>
@@ -1129,15 +1132,11 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                   )}
                 </button>
 
-                {!isClockedIn && (needsNameConfirmation || locating || !isLocationReady) && (
+                {!isClockedIn && needsNameConfirmation && (
                   <div className="flex items-start gap-2 text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3.5 py-2.5">
                     <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
                     <span>
-                      {needsNameConfirmation
-                        ? 'Add and save your complete full name above before you can Time In.'
-                        : locating
-                          ? 'Verifying your device location before Time In...'
-                          : 'Location must be enabled before you can Time In. Click Enable Location on the left and allow access.'}
+                      Add and save your complete full name above before you can Time In.
                     </span>
                   </div>
                 )}

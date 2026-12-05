@@ -549,8 +549,6 @@ service cloud.firestore {
             && incoming().pcTimeOutDisplay == ''
             && incoming().pcTimeOutMs == 0
             && incoming().durationMinutes == 0
-            && ('hasLocationIn' in incoming())
-            && incoming().hasLocationIn == true
             && exists(/databases/$(database)/documents/employees/$(incoming().employeeUid))
             && get(/databases/$(database)/documents/employees/$(incoming().employeeUid)).data.currentStatus == 'clocked_out'
             && getAfter(/databases/$(database)/documents/employees/$(incoming().employeeUid)).data.currentStatus == 'clocked_in'
